@@ -2,10 +2,11 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.refactoring
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ToolNames
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.RefactoringResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import com.intellij.codeInsight.actions.AbstractLayoutCodeProcessor
 import com.intellij.codeInsight.actions.OptimizeImportsProcessor
 import com.intellij.codeInsight.actions.RearrangeCodeProcessor
@@ -56,7 +57,7 @@ class ReformatCodeTool : AbstractMcpTool() {
         Example: {"file": "src/MyClass.java", "startLine": 10, "endLine": 50, "optimizeImports": false}
     """.trimIndent()
 
-    override val inputSchema: JsonObject = SchemaBuilder.tool()
+    override val inputSchema: ToolSchema = SchemaBuilder.tool()
         .projectPath()
         .file()
         .intProperty(ParamNames.START_LINE, "Start line for partial formatting (1-based). If provided, endLine is also required.")
@@ -74,7 +75,7 @@ class ReformatCodeTool : AbstractMcpTool() {
         val error: String? = null
     )
 
-    override suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult {
+    override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val file = requiredStringArg(arguments, ParamNames.FILE).getOrElse {
             return createErrorResult(it.message ?: "Missing required parameter: file")
         }
@@ -95,7 +96,9 @@ class ReformatCodeTool : AbstractMcpTool() {
         // Refresh VFS for the target file to pick up external changes before PSI resolution.
         // Without this, the stub index can be stale when files are modified by external tools,
         // causing "Outdated stub in index" errors during import optimization or reformatting.
-        resolveFile(project, file)?.refresh(false, false)
+        val virtualFile = resolveFile(project, file)
+        virtualFile?.refresh(false, false)
+        if (virtualFile != null) { ensureWritable(virtualFile)?.let { return it } }
 
         // ═══════════════════════════════════════════════════════════════════════
         // PHASE 1: BACKGROUND - Resolve file and validate (suspending read action)
@@ -134,7 +137,7 @@ class ReformatCodeTool : AbstractMcpTool() {
         }
 
         return if (errorMessage != null) {
-            createErrorResult("Reformat failed: $errorMessage")
+            createErrorResult("Reformat failed: $errorMessage", ToolNames.DIAGNOSTICS)
         } else {
             val operations = buildList {
                 add("reformatted")

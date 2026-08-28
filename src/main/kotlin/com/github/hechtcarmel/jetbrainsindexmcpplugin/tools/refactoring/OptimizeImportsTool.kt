@@ -2,10 +2,11 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.refactoring
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ToolNames
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.RefactoringResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import com.intellij.codeInsight.actions.OptimizeImportsProcessor
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -40,12 +41,12 @@ class OptimizeImportsTool : AbstractMcpTool() {
         Example: {"file": "src/MyClass.java"}
     """.trimIndent()
 
-    override val inputSchema: JsonObject = SchemaBuilder.tool()
+    override val inputSchema: ToolSchema = SchemaBuilder.tool()
         .projectPath()
         .file()
         .build()
 
-    override suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult {
+    override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val file = requiredStringArg(arguments, ParamNames.FILE).getOrElse {
             return createErrorResult(it.message ?: "Missing required parameter: file")
         }
@@ -53,7 +54,9 @@ class OptimizeImportsTool : AbstractMcpTool() {
         // Refresh VFS for the target file to pick up external changes before PSI resolution.
         // Without this, the stub index can be stale when files are modified by external tools,
         // causing "Outdated stub in index" errors during import optimization.
-        resolveFile(project, file)?.refresh(false, false)
+        val virtualFile = resolveFile(project, file)
+        virtualFile?.refresh(false, false)
+        if (virtualFile != null) { ensureWritable(virtualFile)?.let { return it } }
 
         // ═══════════════════════════════════════════════════════════════════════
         // PHASE 1: BACKGROUND - Resolve file (suspending read action)
@@ -88,7 +91,7 @@ class OptimizeImportsTool : AbstractMcpTool() {
         }
 
         return if (errorMessage != null) {
-            createErrorResult("Optimize imports failed: $errorMessage")
+            createErrorResult("Optimize imports failed: $errorMessage", ToolNames.DIAGNOSTICS)
         } else {
             createJsonResult(
                 RefactoringResult(

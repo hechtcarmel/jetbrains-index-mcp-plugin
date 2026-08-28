@@ -1,45 +1,33 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.refactoring
 
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ContentBlock
-import com.intellij.testFramework.IndexingTestUtil
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.testutil.McpPlatformTestCase
+import com.intellij.openapi.application.WriteAction
+import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.vfs.LocalFileSystem
-import com.intellij.testFramework.fixtures.BasePlatformTestCase
-import java.nio.file.Files
-import java.nio.file.Path
+import com.intellij.psi.PsiManager
+import com.intellij.psi.PsiMethod
+import com.intellij.psi.util.PsiTreeUtil
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.IOException
 
-class ChangeSignatureBehaviorTest : BasePlatformTestCase() {
+class ChangeSignatureBehaviorTest : McpPlatformTestCase() {
 
-    private val json = Json { ignoreUnknownKeys = true }
-
-    private fun writeProjectFile(relativePath: String, content: String): Path {
-        val basePath = requireNotNull(project.basePath)
-        val path = Path.of(basePath, relativePath)
-        Files.createDirectories(path.parent)
-        Files.writeString(path, content)
-        requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByPath(path.toString())) {
-            "Failed to refresh VFS for test file $path"
-        }
-        IndexingTestUtil.waitUntilIndexesAreReady(project)
-        return path
-    }
-
-    private fun readProjectFileVfs(relativePath: String): String {
-        val basePath = requireNotNull(project.basePath)
-        com.intellij.psi.PsiDocumentManager.getInstance(project).commitAllDocuments()
-        com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments()
-        val vf = LocalFileSystem.getInstance().refreshAndFindFileByPath("$basePath/$relativePath")
-            ?: return Files.readString(Path.of(basePath, relativePath))
-        val doc = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(vf)
-        return doc?.text ?: String(vf.contentsToByteArray())
-    }
-
-    fun testChangeSignatureAddsParameter() = runBlocking {
-        writeProjectFile("src/SigService.java", """
+    /**
+     * Caller updating is the whole point of Change Signature, so it is asserted in both
+     * directions.
+     *
+     * The source root registration is load-bearing, not decoration:
+     * `ChangeSignatureProcessor.findUsages` is index-backed and the default `project_files` scope
+     * only covers content roots. Without it the tool reports `success: true, changesCount: 1`,
+     * rewrites the declaration, and leaves `process("hello")` untouched — non-compiling Java that
+     * a one-directional `contains("boolean validate")` assertion happily certifies.
+     */
+    fun testChangeSignatureAddsParameterAndUpdatesCallSite() = runBlocking {
+        registerSourceRoot("sig-src")
+        writeProjectFile("sig-src/SigService.java", """
             public class SigService {
                 public String process(String input) {
                     return input.trim();
@@ -51,7 +39,7 @@ class ChangeSignatureBehaviorTest : BasePlatformTestCase() {
         """.trimIndent())
 
         val result = ChangeSignatureTool().execute(project, buildJsonObject {
-            put("file", "src/SigService.java")
+            put("file", "sig-src/SigService.java")
             put("line", 2)
             put("column", 19)
             put("newParameters", buildJsonArray {
@@ -60,9 +48,43 @@ class ChangeSignatureBehaviorTest : BasePlatformTestCase() {
             })
         })
 
-        assertFalse("Change signature should succeed: ${(result.content.singleOrNull() as? ContentBlock.Text)?.text}", result.isError)
-        val content = readProjectFileVfs("src/SigService.java")
-        assertTrue("Method should have new param: $content", content.contains("boolean validate"))
+        assertToolSucceeded("Change signature should succeed", result)
+        assertFileContains("sig-src/SigService.java", "public String process(String input, boolean validate)")
+        assertFileContains("sig-src/SigService.java", "process(\"hello\", true)")
+        assertFileDoesNotContain("sig-src/SigService.java", "process(\"hello\")")
+    }
+
+    fun testChangeSignatureUpdatesCallSiteInAnotherFile() = runBlocking {
+        registerSourceRoot("sig-cross")
+        writeProjectFile("sig-cross/Formatter.java", """
+            public class Formatter {
+                public String format(String raw) {
+                    return raw.trim();
+                }
+            }
+        """.trimIndent())
+        writeProjectFile("sig-cross/FormatterClient.java", """
+            public class FormatterClient {
+                public String run(Formatter formatter) {
+                    return formatter.format("value");
+                }
+            }
+        """.trimIndent())
+
+        val result = ChangeSignatureTool().execute(project, buildJsonObject {
+            put("file", "sig-cross/Formatter.java")
+            put("line", 2)
+            put("column", 19)
+            put("newParameters", buildJsonArray {
+                add(buildJsonObject { put("oldIndex", 0); put("name", "raw"); put("type", "String") })
+                add(buildJsonObject { put("oldIndex", -1); put("name", "upper"); put("type", "boolean"); put("defaultValue", "false") })
+            })
+        })
+
+        assertToolSucceeded("Cross-file change signature should succeed", result)
+        assertFileContains("sig-cross/Formatter.java", "public String format(String raw, boolean upper)")
+        assertFileContains("sig-cross/FormatterClient.java", "formatter.format(\"value\", false)")
+        assertFileDoesNotContain("sig-cross/FormatterClient.java", "formatter.format(\"value\")")
     }
 
     fun testChangeSignatureChangesReturnType() = runBlocking {
@@ -84,7 +106,7 @@ class ChangeSignatureBehaviorTest : BasePlatformTestCase() {
             })
         })
 
-        assertFalse("Change return type should succeed: ${(result.content.singleOrNull() as? ContentBlock.Text)?.text}", result.isError)
+        assertToolSucceeded("Change return type should succeed", result)
         val content = readProjectFileVfs("src/SigConverter.java")
         assertTrue("Return type should be int: $content", content.contains("public int convert"))
     }
@@ -103,8 +125,126 @@ class ChangeSignatureBehaviorTest : BasePlatformTestCase() {
             put("newReturnType", "String")
         })
 
-        val text = (result.content.singleOrNull() as? ContentBlock.Text)?.text ?: ""
-        assertTrue("Should fail on field: $text", result.isError || text.contains("No method"))
+        assertToolFailed("Change signature on a field should fail", result)
+        assertEquals(
+            "No method found at line 2, column 17. Position the cursor on a method name.",
+            toolText(result)
+        )
+    }
+
+    /**
+     * A read-only target file makes the IDE abort the refactoring. In production that abort is
+     * silent (`BaseRefactoringProcessor.doRun` returns without applying anything); in unit-test
+     * mode the platform surfaces it as an exception instead. Either way the tool must report an
+     * error, never success. Both directions are asserted: the tool fails AND the file is
+     * untouched.
+     */
+    fun testChangeSignatureOnReadOnlyFileReportsError() = runBlocking {
+        registerSourceRoot("sig-ro")
+        val path = writeProjectFile("sig-ro/RoService.java", """
+            public class RoService {
+                public String process(String input) {
+                    return input.trim();
+                }
+                public void caller() {
+                    String result = process("hello");
+                }
+            }
+        """.trimIndent())
+
+        val virtualFile = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByPath(path.toString()))
+        WriteAction.runAndWait<IOException> { virtualFile.isWritable = false }
+        try {
+            val result = ChangeSignatureTool().execute(project, buildJsonObject {
+                put("file", "sig-ro/RoService.java")
+                put("line", 2)
+                put("column", 19)
+                put("newName", "processRenamed")
+            })
+
+            assertToolFailed("Change signature on a read-only file must report an error", result)
+            assertFileContains("sig-ro/RoService.java", "public String process(String input)")
+            assertFileDoesNotContain("sig-ro/RoService.java", "processRenamed")
+        } finally {
+            WriteAction.runAndWait<IOException> { virtualFile.isWritable = true }
+        }
+    }
+
+    /**
+     * The regression test for the silent-abort bug. In production,
+     * `BaseRefactoringProcessor.run()` returns normally on abort paths (read-only target file,
+     * conflict dialog dismissed, dumb mode) — verified against the platform bytecode. In
+     * unit-test mode the platform converts every such abort into an exception before `run()`
+     * returns, so the silent return is reproduced through the tool's `processorRunHook`
+     * instead. Without post-run verification the tool reported
+     * `success: true` for the aborted run; this test fails with "expected an error but tool
+     * succeeded" if the verification is removed.
+     */
+    fun testSilentlyAbortedChangeSignatureReportsErrorInsteadOfSuccess() = runBlocking {
+        registerSourceRoot("sig-abort")
+        writeProjectFile("sig-abort/AbortSig.java", """
+            public class AbortSig {
+                public String process(String input) {
+                    return input.trim();
+                }
+            }
+        """.trimIndent())
+
+        val tool = ChangeSignatureTool()
+        tool.processorRunHook = { /* BaseRefactoringProcessor.run() returning without applying */ }
+
+        val result = tool.execute(project, buildJsonObject {
+            put("file", "sig-abort/AbortSig.java")
+            put("line", 2)
+            put("column", 19)
+            put("newName", "processRenamed")
+        })
+
+        assertToolFailed("An aborted change signature must not be reported as success", result)
+        assertTrue(
+            "Expected the honest abort error, got: ${toolText(result)}",
+            toolText(result).contains("did not apply")
+        )
+        assertFileContains("sig-abort/AbortSig.java", "public String process(String input)")
+        assertFileDoesNotContain("sig-abort/AbortSig.java", "processRenamed")
+    }
+
+    /**
+     * The conservative side of the post-run verification: when at least one requested aspect
+     * reached the PSI, the tool must keep reporting success exactly as before, even if another
+     * requested aspect did not. Here the "processor" applies only the rename and skips the
+     * return-type change; treating that partial application as a failed refactoring would be
+     * a false negative.
+     */
+    fun testPartiallyAppliedChangeSignatureStillReportsSuccess() = runBlocking {
+        registerSourceRoot("sig-partial")
+        val path = writeProjectFile("sig-partial/PartialSig.java", """
+            public class PartialSig {
+                public String process(String input) {
+                    return input.trim();
+                }
+            }
+        """.trimIndent())
+
+        val virtualFile = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByPath(path.toString()))
+        val tool = ChangeSignatureTool()
+        tool.processorRunHook = {
+            val psiFile = requireNotNull(PsiManager.getInstance(project).findFile(virtualFile))
+            val method = PsiTreeUtil.findChildrenOfType(psiFile, PsiMethod::class.java)
+                .first { it.name == "process" }
+            WriteCommandAction.runWriteCommandAction(project) { method.setName("processRenamed") }
+        }
+
+        val result = tool.execute(project, buildJsonObject {
+            put("file", "sig-partial/PartialSig.java")
+            put("line", 2)
+            put("column", 19)
+            put("newName", "processRenamed")
+            put("newReturnType", "int")
+        })
+
+        assertToolSucceeded("A partially applied change signature must still report success", result)
+        assertFileContains("sig-partial/PartialSig.java", "processRenamed")
     }
 
     fun testChangeSignatureRequiresAtLeastOneChange() = runBlocking {
@@ -120,6 +260,10 @@ class ChangeSignatureBehaviorTest : BasePlatformTestCase() {
             put("column", 17)
         })
 
-        assertTrue("Should require at least one change", result.isError)
+        assertToolFailed("Should require at least one change", result)
+        assertEquals(
+            "At least one change is required: newName, newReturnType, newVisibility, or newParameters.",
+            toolText(result)
+        )
     }
 }

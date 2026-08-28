@@ -2,7 +2,7 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.refactoring
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ToolNames
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.*
@@ -44,7 +44,7 @@ class EditMemberTool : AbstractMcpTool() {
         .booleanProperty(ParamNames.REFORMAT, "Auto-reformat the changed range and optimize imports. Default: true.")
         .build()
 
-    override suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult {
+    override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val filePath = arguments[ParamNames.FILE]?.jsonPrimitive?.content
             ?: return createErrorResult("Missing required parameter: file")
         val memberName = arguments[ParamNames.MEMBER]?.jsonPrimitive?.content
@@ -61,6 +61,7 @@ class EditMemberTool : AbstractMcpTool() {
 
         val virtualFile = resolveFile(project, filePath)
             ?: return createErrorResult("File not found: $filePath")
+        ensureWritable(virtualFile)?.let { return it }
 
         val prep = suspendingReadAction {
             prepareMemberEdit(project, virtualFile, filePath, className, memberName, parameterCount, line)
@@ -115,7 +116,7 @@ class EditMemberTool : AbstractMcpTool() {
         prep: MemberEditPreparation,
         content: String,
         reformat: Boolean
-    ): ToolCallResult {
+    ): CallToolResult {
         val member = prep.member
 
         var startLine = 0
@@ -146,7 +147,7 @@ class EditMemberTool : AbstractMcpTool() {
             return createErrorResult(error!!)
         }
 
-        MemberEditingUtils.saveToDisk()
+        edtAction { MemberEditingUtils.saveToDisk() }
 
         return createJsonResult(
             MemberEditResult(
@@ -159,7 +160,7 @@ class EditMemberTool : AbstractMcpTool() {
         )
     }
 
-    private fun handleError(error: Throwable, memberName: String): ToolCallResult {
+    private fun handleError(error: Throwable, memberName: String): CallToolResult {
         return when (error) {
             is MemberNotFoundException -> createJsonResult(MemberErrorResult(
                 error = "member_not_found",

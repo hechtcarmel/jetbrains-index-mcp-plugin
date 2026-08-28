@@ -1,15 +1,19 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.navigation
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.SchemaConstants
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ToolNames
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.PathGlobMatcher
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.PathGlobScope
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.createFilteredScope
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.PaginationService
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.ProjectResolver
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.SearchTextResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.TextMatch
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import com.intellij.find.FindModel
 import com.intellij.find.impl.FindInProjectUtil
 import com.intellij.openapi.application.ApplicationManager
@@ -59,16 +63,17 @@ class SearchTextTool : AbstractMcpTool() {
 
         Context filtering: search only in code, comments, or string literals.
         File filtering: pass filePattern with an IntelliJ file mask such as "*.kt" or "*.java,!*Test.java".
+        Path filtering: pass paths with project-relative globs to search only under given directories ('!' prefix excludes).
 
         Returns: matching locations with file, line, column, context snippet, and context type.
 
         Supports pagination: first call returns results + nextCursor. Pass cursor to get the next page.
-        Parameters: query (required for fresh search), regex (optional, default: false), context (optional: "code", "comments", "strings", "all"), filePattern (optional IntelliJ file mask), caseSensitive (optional, default: true), wholeWord (optional, default: false), pageSize (optional, default: 100, max: 500), cursor (for pagination, replaces search params; project_path may still be required).
+        Parameters: query (required for fresh search), regex (optional, default: false), context (optional: "code", "comments", "strings", "all"), filePattern (optional IntelliJ file mask), paths (optional array of project-relative globs, '!' prefix excludes), caseSensitive (optional, default: true), wholeWord (optional, default: false), pageSize (optional, default: 100, max: 500), cursor (for pagination, replaces search params; project_path may still be required).
 
-        Example: {"query": "ConfigManager"} or {"query": "TODO", "context": "comments", "filePattern": "*.kt"} or {"query": "Runtime\\.getRuntime\\(\\)\\.exec\\(", "regex": true, "filePattern": "*.java"}
+        Example: {"query": "ConfigManager"} or {"query": "TODO", "context": "comments", "filePattern": "*.kt"} or {"query": "createScope", "paths": ["src/main/kotlin/**/handlers/**", "!**/*Test.kt"]}
     """.trimIndent()
 
-    override val inputSchema: JsonObject = SchemaBuilder.tool()
+    override val inputSchema: ToolSchema = SchemaBuilder.tool()
         .projectPath()
         .stringProperty(ParamNames.QUERY, "Text to search for. Treated as a substring (plain text) or pattern (when regex is true). Required for fresh search, ignored when cursor is provided.")
         .booleanProperty(ParamNames.REGEX, "Treat query as a regular expression. Default: false.")
@@ -76,12 +81,13 @@ class SearchTextTool : AbstractMcpTool() {
         .booleanProperty(ParamNames.CASE_SENSITIVE, "Case sensitive search. Default: true.")
         .booleanProperty(ParamNames.WHOLE_WORD, "Match whole words only. Default: false (substring match).")
         .stringProperty(ParamNames.FILE_PATTERN, "IntelliJ file mask to filter files by name, e.g. \"*.kt\", \"*.gradle.kts\", \"*.java,!*Test.java\".")
+        .stringArrayProperty(ParamNames.PATHS, SchemaConstants.DESC_PATHS)
         .intProperty(ParamNames.LIMIT, "Maximum results per page (deprecated, use pageSize). Default: $DEFAULT_PAGE_SIZE, max: $MAX_PAGE_SIZE.")
         .stringProperty("cursor", "Pagination cursor from a previous response. When provided, returns the next page of results. Search parameters are ignored; project_path and pageSize may still be provided.")
         .intProperty("pageSize", "Results per page. Default: $DEFAULT_PAGE_SIZE, max: $MAX_PAGE_SIZE.")
         .build()
 
-    override suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult {
+    override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val cursor = optionalStringArg(arguments, ParamNames.CURSOR)
         if (cursor != null) {
             val pageSize = resolveExplicitPageSize(arguments, aliases = arrayOf("limit"))
@@ -102,6 +108,10 @@ class SearchTextTool : AbstractMcpTool() {
             return createErrorResult("Query cannot be empty")
         }
 
+        val pathMatcher = resolvePathGlobMatcher(project, arguments).getOrElse {
+            return createErrorResult(it.message ?: "Invalid '${ParamNames.PATHS}' parameter")
+        }
+
         val usageSearchContext = parseUsageSearchContext(contextStr)
         val findSearchContext = parseFindSearchContext(contextStr)
 
@@ -112,14 +122,14 @@ class SearchTextTool : AbstractMcpTool() {
         // because underscores are word characters and the whole identifier is one token.
         val findModel = if (regex) {
             try {
-                createFindModel(project, query, caseSensitive, wholeWord, filePattern, findSearchContext, isRegex = true)
+                createFindModel(project, query, caseSensitive, wholeWord, filePattern, findSearchContext, isRegex = true, pathMatcher = pathMatcher)
             } catch (e: PatternSyntaxException) {
                 return createErrorResult("Invalid regex query: ${e.message}")
             } catch (e: IllegalArgumentException) {
                 return createErrorResult("Invalid regex query: ${e.message}")
             }
         } else {
-            createFindModel(project, query, caseSensitive, wholeWord, filePattern, findSearchContext, isRegex = false)
+            createFindModel(project, query, caseSensitive, wholeWord, filePattern, findSearchContext, isRegex = false, pathMatcher = pathMatcher)
         }
 
         requireSmartMode(project)
@@ -176,7 +186,7 @@ class SearchTextTool : AbstractMcpTool() {
         )
     }
 
-    private suspend fun buildPaginatedResult(cursorToken: String, pageSize: Int?, project: Project): ToolCallResult =
+    private suspend fun buildPaginatedResult(cursorToken: String, pageSize: Int?, project: Project): CallToolResult =
         buildPaginatedResult<TextMatch, SearchTextResult>(getPageFromCache(cursorToken, pageSize, project)) { items, page ->
             SearchTextResult(
                 matches = items,
@@ -217,7 +227,8 @@ class SearchTextTool : AbstractMcpTool() {
         wholeWord: Boolean,
         filePattern: String?,
         searchContext: FindModel.SearchContext,
-        isRegex: Boolean
+        isRegex: Boolean,
+        pathMatcher: PathGlobMatcher?
     ): FindModel {
         return FindModel().apply {
             stringToFind = query
@@ -228,7 +239,7 @@ class SearchTextTool : AbstractMcpTool() {
             isFindAll = true
             isMultiline = true
             this.searchContext = searchContext
-            customScope = createFilteredScope(project)
+            customScope = PathGlobScope.wrap(project, createFilteredScope(project), pathMatcher)
             isCustomScope = true
             fileFilter = filePattern?.trim().orEmpty()
             if (isRegex) compileRegExp()
@@ -373,11 +384,16 @@ class SearchTextTool : AbstractMcpTool() {
             }
             current = current.parent
         }
-        // Check the element itself for string-like types not caught by ancestor walk
+        // Check the element itself for string-like types not caught by ancestor walk.
+        // Char literals and text blocks are in the IDE's string-literal token sets
+        // (Java ElementType.STRING_LITERALS), so they must classify as STRING_LITERAL,
+        // while numeric/boolean literals (INTEGER_LITERAL, FLOAT_LITERAL, ...) are code.
         val elementType = element.node?.elementType?.toString() ?: ""
         return when {
             elementType.contains("STRING", ignoreCase = true) -> "STRING_LITERAL"
-            elementType.contains("LITERAL", ignoreCase = true) -> "STRING_LITERAL"
+            elementType.contains("CHARACTER_LITERAL", ignoreCase = true) ||
+                elementType.contains("CHAR_LITERAL", ignoreCase = true) ||
+                elementType.contains("TEXT_BLOCK_LITERAL", ignoreCase = true) -> "STRING_LITERAL"
             else -> "CODE"
         }
     }

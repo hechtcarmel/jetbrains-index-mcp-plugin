@@ -2,17 +2,21 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.refactoring
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ToolNames
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.ProjectUtils
+import com.intellij.openapi.command.CommandProcessor
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiManager
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.SchemaConstants
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.BuiltInSearchScope
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.BuiltInSearchScopeResolver
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.PathGlobScope
 import com.intellij.psi.search.GlobalSearchScope
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -34,18 +38,21 @@ class StructuralSearchReplaceTool : AbstractMcpTool() {
 
         Search-only mode (no replacePattern): returns all matches with file locations.
         Replace mode: applies the replacement pattern to all matches and returns the count.
+        Pass paths with project-relative globs ('!' prefix excludes) to restrict matching to given directories.
 
         Examples:
         - Search: {"searchPattern": "System.out.println(${'$'}arg${'$'})"}
         - Replace: {"searchPattern": "new Sync(${'$'}fn${'$'})", "replacePattern": "new Sync<>(Map.class, ${'$'}fn${'$'})", "filePattern": "*.java"}
+        - Scoped: {"searchPattern": "System.out.println(${'$'}arg${'$'})", "paths": ["src/main/**", "!**/generated/**"]}
     """.trimIndent()
 
-    override val inputSchema: JsonObject = SchemaBuilder.tool()
+    override val inputSchema: ToolSchema = SchemaBuilder.tool()
         .projectPath()
         .stringProperty(ParamNames.SEARCH_PATTERN, "SSR search pattern. Use \$variable\$ for wildcards.", required = true)
         .stringProperty(ParamNames.REPLACE_PATTERN, "SSR replacement pattern. If omitted, returns matches without replacing.")
         .stringProperty(ParamNames.FILE_PATTERN, "File mask filter (e.g., '*.java', '*.kt'). Default: '*.java'.")
         .scopeProperty("Search scope. Default: project_files.")
+        .stringArrayProperty(ParamNames.PATHS, SchemaConstants.DESC_PATHS)
         .build()
 
     @Serializable
@@ -64,7 +71,7 @@ class StructuralSearchReplaceTool : AbstractMcpTool() {
         val message: String
     )
 
-    override suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult {
+    override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val searchPattern = arguments[ParamNames.SEARCH_PATTERN]?.jsonPrimitive?.content
             ?: return createErrorResult("Missing required parameter: searchPattern")
         if (searchPattern.isBlank()) {
@@ -91,7 +98,12 @@ class StructuralSearchReplaceTool : AbstractMcpTool() {
         } catch (_: IllegalArgumentException) {
             return createErrorResult("Unsupported scope '$scopeStr'. Supported values: ${BuiltInSearchScope.supportedWireValues().joinToString(", ")}")
         }
-        val searchScope = BuiltInSearchScopeResolver.resolveGlobalScope(project, builtInScope)
+        val pathMatcher = resolvePathGlobMatcher(project, arguments).getOrElse {
+            return createErrorResult(it.message ?: "Invalid '${ParamNames.PATHS}' parameter")
+        }
+        val searchScope = PathGlobScope.wrap(
+            project, BuiltInSearchScopeResolver.resolveGlobalScope(project, builtInScope), pathMatcher
+        )
 
         val matches = suspendingReadAction {
             executeSearch(project, matchOptionsClass, matcherClass, searchPattern, filePattern, searchScope)
@@ -315,7 +327,28 @@ class StructuralSearchReplaceTool : AbstractMcpTool() {
             var count = 0
             edtAction {
                 val replaceAll = replacerClass.getMethod("replaceAll", List::class.java)
-                replaceAll.invoke(replacer, replacements)
+                // Replacer.replaceAll opens its own write action but never a command, and
+                // PomModelImpl rejects any PSI change to physical files outside one. The IDE's
+                // own "Replace All" wraps it the same way, so do not add a nested write action.
+                //
+                // The failure has to be carried out by hand: CommandProcessor.executeCommand
+                // catches Throwable and rethrows only ProcessCanceledException, so without this
+                // a failed replace (read-only file, malformed replacement) would return normally
+                // and be reported as "Replaced N of N match(es)" with nothing written.
+                var failure: Throwable? = null
+                CommandProcessor.getInstance().executeCommand(
+                    project,
+                    {
+                        try {
+                            replaceAll.invoke(replacer, replacements)
+                        } catch (t: Throwable) {
+                            failure = t
+                        }
+                    },
+                    "Structural Replace",
+                    "MCP Refactoring"
+                )
+                failure?.let { throw it }
                 count = replacements.size
                 PsiDocumentManager.getInstance(project).commitAllDocuments()
                 FileDocumentManager.getInstance().saveAllDocuments()

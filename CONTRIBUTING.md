@@ -10,22 +10,36 @@ Follow every rule here before opening a pull request.
 ### Local feedback loop (run these yourself)
 
 ```bash
-./gradlew test --tests "*UnitTest*"   # fast unit tests, no IDE needed (< 30 s)
-./gradlew runIde                       # launch sandboxed IDE with plugin installed
-./scripts/check-pr.sh                  # pre-push validation — run before every push
+./gradlew test -Ptier=unit   # fast headless tier, no IntelliJ Platform (~20 s)
+./gradlew test               # everything, platform tests included (~40 s)
+./gradlew runIde             # launch sandboxed IDE with plugin installed
+./scripts/check-pr.sh        # pre-push validation — run before every push
 ```
 
-### CI / maintainer-only (do not run locally unless explicitly asked)
+Run the full suite before pushing. Platform tests are part of your local loop, not a
+CI-only luxury — they are where tool behavior is actually verified.
+
+### CI / maintainer-only
 
 ```bash
-./gradlew test               # includes platform tests — times out on headless machines
-./gradlew build              # depends on ./gradlew test, same issue
-./gradlew runPluginVerifier  # Marketplace compatibility check — run in CI
+./gradlew build          # full build + tests + plugin artifact
+./gradlew verifyPlugin   # Marketplace compatibility check
 ```
 
-`./gradlew test` registers `TestFrameworkType.Platform` via `build.gradle.kts`, which means
-it includes platform tests that require a full IntelliJ Platform environment. Running it
-locally hangs on headless machines. Stick to `--tests "*UnitTest*"` for local iteration.
+### Notes on the test commands
+
+`-Ptier=unit` / `-Ptier=platform` exist because Gradle's `--tests` flag has **no negation
+operator** and OR-combines repeated occurrences. Earlier revisions of this file documented
+`--tests "*Test" --tests "!*UnitTest*"` for "platform tests only"; that command silently ran
+the entire suite, because `*Test` already matches every `*UnitTest` class and `!*UnitTest*` is
+a literal pattern matching nothing.
+
+This file also used to claim the platform tests "time out on headless machines." That was never
+substantiated: CI runs `./gradlew check` on `ubuntu-latest` with no xvfb and no `DISPLAY`, and
+the full suite completes locally in about 40 seconds. Run them.
+
+The task is `verifyPlugin`, not `runPluginVerifier` — the latter does not exist under the
+IntelliJ Platform Gradle Plugin 2.x used here.
 
 ---
 
@@ -84,6 +98,10 @@ Every item is required. CI will catch missing registrations and test count misma
 - [ ] Extend `AbstractMcpTool`, implement `doExecute()` (never `execute()`)
 - [ ] Set `override val requiresPsiSync = false` unless the tool reads PSI indexes
 - [ ] Set `override val participatesInLifecycle = false` for infrastructure / observer tools
+- [ ] If the tool can block longer than ~45s, it MUST use the long-poll pattern
+      (`LongPollRegistry` + `waitSeconds` + a poll id) — MCP clients kill any call at their own
+      request timeout (60s in Claude Code) and the transport cannot stream progress. See
+      "Long-Running Tools" in CLAUDE.md and `ide_run_tests`/`ide_build_project` for the shape.
   (tools that manage lifecycle state, or bulk-operate across all projects)
 - [ ] Use `SchemaBuilder` for `inputSchema` — never construct `JsonObject` manually
 - [ ] Add `project_path` via `.projectPath()` on the builder for any multi-project tool
@@ -93,8 +111,8 @@ Every item is required. CI will catch missing registrations and test count misma
 - [ ] Add constant to `ToolNames.kt` in the correct group
 - [ ] Add constant to `ToolNames.ALL` in **strict alphabetical order by full string value**
   (compare the complete `ide_*` string character by character:
-  `ide_release_all_projects` < `ide_release_project` < `ide_restart` because `all` < `project` < `start`
-  lexicographically at position 12). A sort test in `ConstantsUnitTest` will fail if the order is wrong.
+  `ide_release_all_projects` < `ide_release_project` (position 12: `a` < `p`) and both <
+  `ide_restart` (position 6: `l` < `s`)). A sort test in `ConstantsUnitTest` will fail if the order is wrong.
 - [ ] Add opt-in tools to `McpSettings.DEFAULT_DISABLED_TOOLS`
 - [ ] Bump `ToolSettingsDefaults.CURRENT_SCHEMA_VERSION` and add a migration entry so users with
   existing persisted settings also get the new tool disabled by default
@@ -122,10 +140,26 @@ confirm each has an entry: `README.md`, `USAGE.md`, `CLAUDE.md`, `SKILL.md`,
   - required fields are present / absent as expected
   - opt-in tool appears in `McpSettings.DEFAULT_DISABLED_TOOLS`
   - legacy `McpSettings.State(settingsSchemaVersion = 0)` migration keeps the tool disabled
+- [ ] **Regenerate the golden tool manifest** — a new tool changes the snapshot, so
+  `ToolManifestContractUnitTest` will fail until you do:
+
+  ```bash
+  ./gradlew test -Ptier=unit --tests "*ToolManifestContractUnitTest" -Dcontract.update=true
+  ```
+
+  Then re-run without the flag and **review the diff to
+  `src/test/resources/contract/tool-manifest.json` as part of the change**. The manifest is a
+  contract with MCP clients: the diff should show exactly your new tool and nothing else. If it
+  shows unrelated schema or description churn, something regressed — investigate before committing.
+  Never regenerate it to make an unexplained failure go away.
 - [ ] Update `ConstantsUnitTest.testToolNamesAllContainsEveryConstant` — add the new constant
   and verify `ToolNames.ALL.size` still matches
 - [ ] Update `ToolExecutionIntegrationTest.testAllToolsRegistered` — add the new constant
   in the same alphabetical position as in `ToolNames.ALL`
+- [ ] Add a **behavior test that executes the tool** and asserts on its real result, not just its
+  schema. A tool covered only by schema and registration assertions is a tool nobody has proven
+  works — see `SyncFilesToolBehaviorTest` / `ProjectStatusToolBehaviorTest` for the shape, and
+  extend `McpPlatformTestCase` so fixtures land on the real filesystem.
 - [ ] For opt-in features with a toggle (e.g. `lifecycleEnabled`): tests that exercise
   opt-in behaviour must enable the flag in `setUp()` and restore it in `tearDown()`
 
@@ -134,8 +168,13 @@ confirm each has an entry: `README.md`, `USAGE.md`, `CLAUDE.md`, `SKILL.md`,
 - Assertions must **actually fail** if the implementation is deleted (no vacuous tests)
 - Do not simulate the system under test with a private helper and then assert on the helper
 - Do not leave placeholder tests with comments referencing non-existent code
-- `McpServerWatchdogTest`-style tests (simulate stop-handler locally, assert on local simulation)
-  should be deleted; the real integration test (`KtorMcpServerWatchdogTest`) is the one that counts
+- Tests that simulate the system under test locally and assert on the simulation get deleted
+  (a former `McpServerWatchdogTest` did exactly this; the real integration test,
+  `KtorMcpServerWatchdogTest`, is the one that counts)
+- Never place a test class at a `PluginDetector` fallback FQN (the `fallbackClass` values in
+  `PluginDetectors.kt`) — the detector's `Class.forName` fallback would then report that language
+  plugin as available for the entire test fork. Use a duck-typed fake in the test's own package.
+  Enforced by `PluginDetectorLeakUnitTest` and by `scripts/check-pr.sh` (test tree hygiene check).
 
 ---
 
@@ -271,6 +310,12 @@ requested items as "extra".
 - Use `ModalityState.nonModal()` — **not** `ModalityState.NON_MODAL` (deprecated field)
 - Use `ModalityState.any()` — **not** `ModalityState.ANY` (deprecated field)
 
+### Plugin availability detection
+
+- `PluginDetector` must use `PluginManagerCore.isLoaded` / `isDisabled` — **never**
+  `PluginManager.findEnabledPlugin`, which was rejected in JetBrains Marketplace review.
+  `scripts/check-pr.sh` fails if it reappears.
+
 ### Service registration
 
 - `@Service(Service.Level.APP)` on the class **and** `<applicationService>` in `plugin.xml`
@@ -387,12 +432,70 @@ than claiming success.
 
 ---
 
+## Known gaps in the test suite
+
+Stated plainly, so nobody mistakes green for covered. The suite is strong against "a refactor
+dropped a tool or mutated an input schema" and good against "a Java refactoring stopped updating
+call sites". It is thin in these areas:
+
+- **No mock JDK.** `testFramework(TestFrameworkType.Plugin.Java)` is declared, but no test supplies
+  a `getProjectDescriptor()`, so fixtures run without an SDK and `java.lang.*` does not resolve.
+  Consequence: `GetDiagnosticsToolBehaviorTest`'s `contains("Cannot resolve")` assertions cannot
+  distinguish a deliberate error from the missing standard library. Wiring a descriptor with
+  `JAVA_LATEST` is the fix.
+- **Dumb-mode coverage is minimal.** `ClassResolverTest` uses `DumbModeTestUtils` to pin that FQN
+  lookup propagates `IndexNotReadyException` (which the tool layer turns into retry guidance)
+  instead of misreporting "Class not found", but no test yet drives an index-backed tool
+  end-to-end through dumb mode to prove it degrades gracefully at the MCP boundary.
+- **No whole-file golden fixtures.** `configureByFile` / `checkResultByFile` are unused, so
+  formatting damage and collateral edits outside the asserted region are invisible. This matters
+  most for `ide_reformat_code` and `ide_optimize_imports`.
+- **Reflection-based language handlers are largely unverified.** Python, Go, PHP and Rust handlers
+  are reached only through reflection against plugins absent from the test classpath. The Python
+  hierarchy and call-hierarchy handlers have no automated coverage at all — verify changes to them
+  in the corresponding IDE by hand.
+- **No test exercises real Kotlin PSI.** The Kotlin plugin is not on the test classpath, so every
+  Kotlin-specific code path — light-class handling in `JavaHandlers.kt`, `KtProperty` resolution in
+  `JavaSymbolReferenceHandler`, the Kotlin branches of the refactoring tools — is covered only by
+  unit tests over the surrounding helpers, or not at all. Verify Kotlin changes by hand in the IDE.
+  Two routes have been tried and both are closed:
+  - `testBundledPlugin("org.jetbrains.kotlin")` fails `compileTestKotlin`. The bundled plugin's jars
+    carry newer Kotlin metadata than the generation this platform build compiles against — the same
+    pin documented in `gradle/libs.versions.toml` and in `docs/mcp-kotlin-sdk-migration.md` §11.1.
+  - Filtering those jars off the `compileTestKotlin` classpath does compile, and the plugin loads
+    (`PluginDetectors.kotlin.isAvailable` is true, fixtures parse to real Kotlin PSI). But a real
+    `ReferencesSearch` then dies inside the platform's `KotlinReferencesSearcher` with
+    `NoSuchMethodError: SequencesKt.sequenceOf`, via `LightClassUtil.getWrappingClasses`. A real IDE
+    loads bundled plugins through isolated per-plugin classloaders with matched dependencies; a
+    Gradle test JVM flattens them onto one classpath.
+- **Some tools are still never executed by any test**, only schema- and response-shape-checked:
+  `ide_build_project`, `ide_reload_project`, `ide_import_modules`, `ide_open_workspace`,
+  `ide_restart`, `ide_lifecycle_log`, `ide_set_lifecycle_log_file`, and `ide_run_tests` (only its
+  `parseTarget` helper is covered). `ide_reformat_code` has error paths only. Adding a behavior
+  test for one is a genuinely useful first contribution — see the checklist above for the shape.
+- **`ide_symbol_info` is tested only on its `java_psi` tier.** The `quick_navigation` and
+  `element_text` fallbacks in `SymbolSignatureResolver` have no automated coverage. A TypeScript
+  fixture does reach `quick_navigation`, but adding one made a JS/TS background task throw on an
+  application pooled thread during teardown — `BackendThreadPoolExecutor.afterExecute` logged it
+  and `TestLoggerFactory$TestLogger.error` then failed inside `AsyncLog`. The build stayed green
+  (the throw lands outside any test method), so it was a permanent unexplained error in the log
+  rather than a failure; the test was removed instead of shipped. `element_text` needs an element
+  no documentation provider answers for, which the fixture platform does not produce reliably.
+  Verify both tiers by hand in the corresponding IDE.
+- **`SafeDeleteTool` cannot see references in files outside any content root.** The usage
+  search scope only covers content roots, so a reference living outside them will not block
+  deletion. (The former fail-open exception handling — treating a failed `ReferencesSearch` as
+  "no usages" — was fixed in 5.0.1: a failed search now aborts the deletion unless `force=true`,
+  and `SafeDeleteToolBehaviorTest` pins that behavior.)
+
+If you close one of these, delete its bullet in the same PR.
+
 ## Smoke test protocol
 
 After any `./gradlew buildPlugin` → install → restart cycle, run the smoke test at
-`docs/smoke-test-protocol.md` when changes touch:
+`smoke-tests/mcp-protocol.md` when changes touch:
 
-- HTTP transport (`KtorMcpServer.kt`, `JsonRpcHandler.kt`)
+- HTTP transport (`server/transport/KtorMcpServer.kt`, `LegacySseRoutes.kt`, `LocalOriginGuard.kt`)
 - Tool registration (`ToolRegistry.kt`, `McpServerService.kt`)
 - Any tool covered by the protocol
 
@@ -407,7 +510,9 @@ src/main/kotlin/.../
 ├── constants/          ToolNames.kt — all tool name constants + ALL list
 ├── history/            Per-project command history (bounded ring buffer)
 ├── lifecycle/          ProjectModeService, LifecycleEventLog, focus tracking
-├── server/             JsonRpcHandler, ProjectResolver, McpServerService, Ktor transport
+├── server/             McpServerService, ProjectResolver, PaginationService,
+│                       mcp/ (McpServerFactory, McpToolDispatcher),
+│                       transport/ (KtorMcpServer, LegacySseRoutes, LocalOriginGuard)
 ├── settings/           McpSettings (app-level persisted state)
 ├── tools/
 │   ├── AbstractMcpTool.kt   — extend this, implement doExecute()

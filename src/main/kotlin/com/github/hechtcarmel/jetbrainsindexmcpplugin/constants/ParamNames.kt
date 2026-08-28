@@ -76,6 +76,10 @@ object ParamNames {
     const val PARAMETER_COUNT = "parameterCount"
     const val REFORMAT = "reformat"
 
+    // Symbol info parameters
+    const val INCLUDE_DOC = "includeDoc"
+    const val MAX_DOC_LENGTH = "maxDocLength"
+
     // Preview parameters
     const val FULL_ELEMENT_PREVIEW = "fullElementPreview"
     const val MAX_PREVIEW_LINES = "maxPreviewLines"
@@ -88,9 +92,13 @@ object ParamNames {
     const val REBUILD = "rebuild"
     const val INCLUDE_RAW_OUTPUT = "includeRawOutput"
     const val TIMEOUT_SECONDS = "timeoutSeconds"
+    const val BUILD_ID = "buildId"
 
     // Test parameters
     const val TARGET = "target"
+    const val ACTIVATE_TOOL_WINDOW = "activateToolWindow"
+    const val RUN_ID = "runId"
+    const val WAIT_SECONDS = "waitSeconds"
 
     // Diagnostics parameters
     const val INCLUDE_BUILD_ERRORS = "includeBuildErrors"
@@ -99,4 +107,10 @@ object ParamNames {
     const val TEST_RESULT_FILTER = "testResultFilter"
     const val MAX_BUILD_ERRORS = "maxBuildErrors"
     const val MAX_TEST_RESULTS = "maxTestResults"
+
+    // Project diagnostics parameters
+    const val PATHS = "paths"
+    const val MAX_FILES = "maxFiles"
+    const val MAX_PROBLEMS = "maxProblems"
+    const val ANALYSIS_ID = "analysisId"
 }

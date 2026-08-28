@@ -1,10 +1,13 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.refactoring
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ToolNames
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.RefactoringResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.ConflictMessages
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.ProjectUtils
 import com.intellij.lang.LanguageNamesValidation
 import com.intellij.openapi.command.WriteCommandAction
@@ -146,6 +149,16 @@ class RenameSymbolTool : AbstractMcpTool() {
             "Make sure the cursor is positioned on a symbol defined in source code within this project."
     }
 
+    /**
+     * Test hook replacing the `renameProcessor.run()` call, so tests can reproduce the
+     * production abort paths where `BaseRefactoringProcessor.run()` returns normally without
+     * applying anything (read-only files, conflict dialogs, dumb mode). In unit-test mode the
+     * platform converts those aborts into exceptions before `run()` returns, so they cannot
+     * be triggered for real.
+     */
+    @org.jetbrains.annotations.TestOnly
+    internal var processorRunHook: (() -> Unit)? = null
+
     override val name = "ide_refactor_rename"
 
     override val description = """
@@ -179,7 +192,7 @@ class RenameSymbolTool : AbstractMcpTool() {
         - File rename: {"file": "res/mipmap-hdpi/ic_launcher.webp", "targetType": "file", "newName": "ic_app_icon.webp"}
     """.trimIndent()
 
-    override val inputSchema: JsonObject = SchemaBuilder.tool()
+    override val inputSchema: ToolSchema = SchemaBuilder.tool()
         .projectPath()
         .file(description = "Path to file relative to project root. REQUIRED.")
         .enumProperty(
@@ -215,7 +228,8 @@ class RenameSymbolTool : AbstractMcpTool() {
     private data class RenameValidation(
         val element: PsiNamedElement,
         val oldName: String,
-        val error: String? = null
+        val error: String? = null,
+        val newNameOverride: String? = null
     )
 
     private data class JsTsFileRenameRetargeting(
@@ -238,7 +252,7 @@ class RenameSymbolTool : AbstractMcpTool() {
         val unretargetedImporters: List<String>?
     )
 
-    override suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult {
+    override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val file = requiredStringArg(arguments, "file").getOrElse {
             return createErrorResult(it.message ?: "Missing required parameter: file")
         }
@@ -292,6 +306,7 @@ class RenameSymbolTool : AbstractMcpTool() {
 
         val element = validation.element
         val oldName = validation.oldName
+        val effectiveNewName = validation.newNameOverride ?: newName
         val jsTsFileRetargeting = if (
             renameMode is RenameModeDecision.FileRenameMode &&
             element is PsiFile &&
@@ -315,7 +330,7 @@ class RenameSymbolTool : AbstractMcpTool() {
                     project,
                     element,
                     oldName,
-                    newName,
+                    effectiveNewName,
                     overrideStrategy,
                     relatedRenamingStrategy,
                     affectedFiles,
@@ -334,7 +349,7 @@ class RenameSymbolTool : AbstractMcpTool() {
         }
 
         return if (errorMessage != null) {
-            createErrorResult("Rename failed: $errorMessage")
+            createErrorResult("Rename failed: $errorMessage", ToolNames.DIAGNOSTICS)
         } else {
             val result = renameExecutionResult!!
             val relatedNote = if (result.relatedRenamesCount > 0) {
@@ -350,7 +365,7 @@ class RenameSymbolTool : AbstractMcpTool() {
                     success = true,
                     affectedFiles = affectedFiles.toList(),
                     changesCount = result.affectedFilesCount,
-                    message = "Successfully renamed '$oldName' to '$newName'$relatedNote$partialNote",
+                    message = "Successfully renamed '$oldName' to '$effectiveNewName'$relatedNote$partialNote",
                     warnings = result.warnings,
                     unretargetedImporters = result.unretargetedImporters
                 )
@@ -369,6 +384,20 @@ class RenameSymbolTool : AbstractMcpTool() {
         column: Int,
         newName: String
     ): RenameValidation {
+        val psiFile = getPsiFile(project, file)
+            ?: return RenameValidation(
+                element = DummyNamedElement,
+                oldName = "",
+                error = "File not found: $file"
+            )
+        if (psiFile.virtualFile?.isWritable == false) {
+            return RenameValidation(
+                element = DummyNamedElement,
+                oldName = "",
+                error = "File is read-only and cannot be modified: ${psiFile.virtualFile.path}"
+            )
+        }
+
         val psiElement = findPsiElement(project, file, line, column)
             ?: return RenameValidation(
                 element = DummyNamedElement,
@@ -444,6 +473,9 @@ class RenameSymbolTool : AbstractMcpTool() {
      *
      * Skips language-specific identifier validation since file names follow different
      * rules than code identifiers.
+     *
+     * Java files whose top-level class matches the filename are retargeted onto that class
+     * (see [retargetJavaFileRenameToClass]); every other case renames the file as-is.
      */
     private fun validateAndPrepareFileRename(
         project: Project,
@@ -456,6 +488,13 @@ class RenameSymbolTool : AbstractMcpTool() {
                 oldName = "",
                 error = "File not found: $file"
             )
+        if (psiFile.virtualFile?.isWritable == false) {
+            return RenameValidation(
+                element = DummyNamedElement,
+                oldName = "",
+                error = "File is read-only and cannot be modified: ${psiFile.virtualFile.path}"
+            )
+        }
 
         val oldName = psiFile.name
 
@@ -467,9 +506,72 @@ class RenameSymbolTool : AbstractMcpTool() {
             )
         }
 
+        retargetJavaFileRenameToClass(project, psiFile, oldName, newName)?.let { return it }
+
         return RenameValidation(
             element = psiFile,
             oldName = oldName
+        )
+    }
+
+    /**
+     * Retargets a Java file rename onto its matching top-level class.
+     *
+     * A bare file rename leaves `public class Foo` inside `Bar.java` — a guaranteed compile
+     * error — because the platform only couples class and file in the class->file direction
+     * (`PsiClassImpl.setName` renames the containing file when the base names match). So when
+     * a `.java` file contains a top-level class named after the file, the rename is redirected
+     * to that class and `RenameProcessor` updates the class, all references, and the file.
+     *
+     * Java PSI is accessed reflectively because this tool is universal and loads in IDEs
+     * without the Java plugin. Implicit classes (Java 21+ `PsiImplicitClass`) are excluded so
+     * those files keep flowing through the platform's dedicated file-level processor.
+     *
+     * Returns null — falling through to the plain file rename — for every non-matching case:
+     * non-Java files, extension changes, class/file name mismatches, implicit-class files,
+     * invalid identifiers, and name conflicts.
+     */
+    private fun retargetJavaFileRenameToClass(
+        project: Project,
+        psiFile: PsiFile,
+        oldName: String,
+        newName: String
+    ): RenameValidation? {
+        val keepsJavaExtension = newName.endsWith(".java") || !newName.contains('.')
+        if (!keepsJavaExtension) return null
+
+        val psiClass = try {
+            val psiJavaFileClass = Class.forName("com.intellij.psi.PsiJavaFile")
+            if (!psiJavaFileClass.isInstance(psiFile)) return null
+
+            val implicitClassClass = try {
+                Class.forName("com.intellij.psi.PsiImplicitClass")
+            } catch (_: ClassNotFoundException) {
+                null
+            }
+
+            val oldBase = oldName.substringBeforeLast('.')
+            val classes = psiJavaFileClass.getMethod("getClasses").invoke(psiFile) as? Array<*>
+                ?: return null
+            classes.asSequence()
+                .filterIsInstance<PsiNamedElement>()
+                .filterNot { implicitClassClass?.isInstance(it) == true }
+                .firstOrNull { it.name == oldBase }
+        } catch (e: Exception) {
+            LOG.debug("Java file rename retargeting probe failed: ${e.message}")
+            null
+        } ?: return null
+
+        val newBase = newName.substringBeforeLast('.')
+        if (newBase.isEmpty() || newBase == psiClass.name) return null
+        if (validateNewName(project, psiClass, newBase) != null) return null
+        if (checkForConflicts(psiClass, newBase) != null) return null
+        val className = psiClass.name ?: return null
+
+        return RenameValidation(
+            element = psiClass,
+            oldName = className,
+            newNameOverride = newBase
         )
     }
 
@@ -485,7 +587,7 @@ class RenameSymbolTool : AbstractMcpTool() {
         processor.findExistingNameConflicts(element, newName, conflicts)
 
         if (!conflicts.isEmpty) {
-            val conflictMessages = conflicts.values().take(3).joinToString("; ")
+            val conflictMessages = conflicts.values().take(3).joinToString("; ") { ConflictMessages.sanitize(it) }
             val moreCount = conflicts.values().size - 3
             val suffix = if (moreCount > 0) " (and $moreCount more)" else ""
             return "Name conflict: $conflictMessages$suffix"
@@ -599,9 +701,30 @@ class RenameSymbolTool : AbstractMcpTool() {
         val retargetWarnings = mutableListOf<String>()
         val unretargetedImporters = mutableListOf<String>()
 
+        // Capture the target's identity before the run: BaseRefactoringProcessor.run()
+        // returns normally on abort paths (conflicts dialog cancelled, read-only files),
+        // so success must be verified against the PSI afterwards instead of assumed.
+        val targetPointer = SmartPointerManager.getInstance(project)
+            .createSmartPsiElementPointer(targetElement)
+        val targetNameBeforeRename = targetElement.name
+
+        // Pre-check the full refactoring scope for read-only files (issue #310):
+        // run() would route them through ReadonlyStatusHandler's modal dialog,
+        // blocking the EDT in headless MCP sessions. findUsages() is idempotent
+        // (it clears the internal renamer list on entry), so run() repeating the
+        // search is safe.
+        val readOnlyInScope = RefactoringScopeGuard.readOnlyFilesIn(project, renameProcessor.findUsages())
+        if (readOnlyInScope.isNotEmpty()) {
+            throw Exception(RefactoringScopeGuard.blockedMessage(readOnlyInScope))
+        }
+
         // RenameProcessor manages its own write actions and progress. Starting it inside
         // WriteCommandAction can deadlock in modern IDE builds.
-        renameProcessor.run()
+        val hook = processorRunHook
+        if (hook != null) hook() else renameProcessor.run()
+
+        PsiDocumentManager.getInstance(project).commitAllDocuments()
+        verifyRenameApplied(targetPointer, targetNameBeforeRename)
 
         if (shouldRetargetJsTsFileRename) {
             PsiDocumentManager.getInstance(project).commitAllDocuments()
@@ -631,12 +754,39 @@ class RenameSymbolTool : AbstractMcpTool() {
             }
         }
 
+        val conflictWarnings = (renameProcessor as? HeadlessRenameProcessor)
+            ?.capturedConflicts.orEmpty()
+
         return RenameExecutionResult(
             affectedFilesCount = affectedFiles.size,
             relatedRenamesCount = relatedRenamesCount,
-            warnings = retargetWarnings.distinct().takeIf { it.isNotEmpty() },
+            warnings = (conflictWarnings + retargetWarnings).distinct().takeIf { it.isNotEmpty() },
             unretargetedImporters = unretargetedImporters.distinct().takeIf { it.isNotEmpty() }
         )
+    }
+
+    /**
+     * Fails the rename when `RenameProcessor.run()` returned without touching the target.
+     *
+     * The check is conservative, mirroring [ChangeSignatureTool]'s post-run verification:
+     * a pointer that no longer resolves means the refactoring restructured the PSI, and any
+     * name change at all (even one differing from the requested name, e.g. extension handling
+     * on file renames or Android resource substitution) counts as applied. Only a target that
+     * provably still carries its pre-run name — the signature of a silent platform abort —
+     * is treated as failed.
+     */
+    private fun verifyRenameApplied(
+        targetPointer: SmartPsiElementPointer<PsiNamedElement>,
+        targetNameBeforeRename: String?
+    ) {
+        if (targetNameBeforeRename == null) return
+        val targetAfterRename = targetPointer.element ?: return
+        if (targetAfterRename.isValid && targetAfterRename.name == targetNameBeforeRename) {
+            throw Exception(
+                "Rename was not applied — the platform aborted the refactoring " +
+                    "(read-only files or unresolved conflicts)."
+            )
+        }
     }
 
     /**

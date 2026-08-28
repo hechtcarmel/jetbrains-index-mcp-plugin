@@ -14,15 +14,19 @@ object ToolNames {
     const val FIND_FILE = "ide_find_file"
     const val SEARCH_TEXT = "ide_search_text"
     const val READ_FILE = "ide_read_file"
+    const val SYMBOL_INFO = "ide_symbol_info"
 
     // Intelligence tools
     const val DIAGNOSTICS = "ide_diagnostics"
+    const val PROJECT_DIAGNOSTICS = "ide_project_diagnostics"
 
     // Project tools
     const val INDEX_STATUS = "ide_index_status"
     const val SYNC_FILES = "ide_sync_files"
     const val BUILD_PROJECT = "ide_build_project"
+    const val CREATE_MODULE = "ide_create_module"
     const val IMPORT_MODULES = "ide_import_modules"
+    const val LINK_BUILD_SYSTEM = "ide_link_build_system"
     const val RELOAD_PROJECT = "ide_reload_project"
     const val LIST_TESTS = "ide_list_tests"
     const val RUN_TESTS = "ide_run_tests"
@@ -81,6 +85,7 @@ object ToolNames {
         CLOSE_PROJECT,
         CONVERT_JAVA_TO_KOTLIN,
         CREATE_FILE,
+        CREATE_MODULE,
         DIAGNOSTICS,
         EDIT_MEMBER,
         ENROLL_ALL_PROJECTS,
@@ -99,12 +104,14 @@ object ToolNames {
         INSERT_MEMBER,
         INSTALL_PLUGIN,
         LIFECYCLE_LOG,
+        LINK_BUILD_SYSTEM,
         LIST_TESTS,
         REFACTOR_MOVE,
         OPEN_FILE,
         OPEN_PROJECT,
         OPEN_WORKSPACE,
         OPTIMIZE_IMPORTS,
+        PROJECT_DIAGNOSTICS,
         PROJECT_STATUS,
         READ_FILE,
         REFACTOR_RENAME,
@@ -123,6 +130,7 @@ object ToolNames {
         SET_POWER_SAVE_MODE,
         SET_PROJECT_MODE,
         STRUCTURAL_SEARCH_REPLACE,
+        SYMBOL_INFO,
         SYNC_FILES,
         TYPE_HIERARCHY
     )

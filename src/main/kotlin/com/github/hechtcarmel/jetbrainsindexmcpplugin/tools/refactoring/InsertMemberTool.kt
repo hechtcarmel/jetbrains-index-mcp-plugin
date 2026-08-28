@@ -2,7 +2,7 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.refactoring
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ToolNames
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.*
@@ -41,7 +41,7 @@ class InsertMemberTool : AbstractMcpTool() {
         .booleanProperty(ParamNames.REFORMAT, "Auto-reformat the inserted range and optimize imports. Default: true.")
         .build()
 
-    override suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult {
+    override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val filePath = arguments[ParamNames.FILE]?.jsonPrimitive?.content
             ?: return createErrorResult("Missing required parameter: file")
         val content = arguments[ParamNames.CONTENT]?.jsonPrimitive?.content
@@ -65,6 +65,7 @@ class InsertMemberTool : AbstractMcpTool() {
 
         val virtualFile = resolveFile(project, filePath)
             ?: return createErrorResult("File not found: $filePath")
+        ensureWritable(virtualFile)?.let { return it }
 
         val prep = suspendingReadAction {
             prepareInsertion(project, virtualFile, filePath, className, position, anchorName, anchorParamCount, anchorLine)
@@ -125,18 +126,32 @@ class InsertMemberTool : AbstractMcpTool() {
         return Result.success(InsertPreparation(psiFile, document, insertionOffset, relativePath))
     }
 
-    private suspend fun applyInsertion(
+    // Internal (not private) so tests can drive the stale-preparation guards directly:
+    // the read-prepare/write-apply gap cannot be reproduced through doExecute alone.
+    internal suspend fun applyInsertion(
         project: Project,
         prep: InsertPreparation,
         content: String,
         reformat: Boolean
-    ): ToolCallResult {
+    ): CallToolResult {
         val insertText = "\n$content\n"
 
         var startLine = 0
         var endLine = 0
+        var error: String? = null
 
         suspendingWriteAction(project, "Insert member") {
+            if (!prep.psiFile.isValid) {
+                error =
+                    "PSI file for '${prep.relativePath}' is no longer valid. The document may have been modified externally — retry the operation."
+                return@suspendingWriteAction
+            }
+            val docLength = prep.document.textLength
+            if (prep.insertionOffset < 0 || prep.insertionOffset > docLength) {
+                error =
+                    "Insertion offset ${prep.insertionOffset} is out of bounds (document length: ${docLength}). The document may have been modified externally — retry the operation."
+                return@suspendingWriteAction
+            }
             prep.document.insertString(prep.insertionOffset, insertText)
             MemberEditingUtils.commitDocuments(project)
             if (reformat) {
@@ -148,7 +163,12 @@ class InsertMemberTool : AbstractMcpTool() {
             startLine = MemberEditingUtils.safeLineNumber(prep.document, prep.insertionOffset)
             endLine = MemberEditingUtils.safeLineNumber(prep.document, prep.insertionOffset + insertText.length)
         }
-        MemberEditingUtils.saveToDisk()
+
+        if (error != null) {
+            return createErrorResult(error!!)
+        }
+
+        edtAction { MemberEditingUtils.saveToDisk() }
 
         return createJsonResult(MemberEditResult(
             success = true,
@@ -159,7 +179,7 @@ class InsertMemberTool : AbstractMcpTool() {
         ))
     }
 
-    private fun handleError(error: Throwable): ToolCallResult {
+    private fun handleError(error: Throwable): CallToolResult {
         return when (error) {
             is MemberNotFoundException -> createJsonResult(MemberErrorResult(
                 error = "anchor_not_found",

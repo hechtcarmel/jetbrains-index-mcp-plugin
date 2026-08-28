@@ -1,14 +1,21 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.BuildSystemLinker
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.LinkResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.ProjectUtils
+import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ex.ProjectManagerEx
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -38,16 +45,22 @@ class OpenProjectTool : AbstractMcpTool() {
         dialog, which only a human can answer; the call fails after timeoutSeconds if the
         project has not opened by then.
 
+        When invoked, this tool marks the target directory as trusted before opening,
+        so the trust dialog does not appear. Build scripts (Maven, Gradle) may execute
+        on import.
+
         Parameters:
         - path: absolute filesystem path of the project directory to open (required)
+        - autoLink (optional): when true, automatically link an unlinked Maven/Gradle build system after opening. Default: false.
         - timeoutSeconds (optional): maximum seconds to wait for opening + indexing. Default: $DEFAULT_TIMEOUT_SECONDS.
         - project_path (optional): selects the JSON-RPC context project when multiple are open
 
-        Example: { "path": "/Users/dev/myproject" }
+        Example: { "path": "/Users/dev/myproject", "autoLink": true }
     """.trimIndent()
 
-    override val inputSchema: JsonObject = SchemaBuilder.tool()
+    override val inputSchema: ToolSchema = SchemaBuilder.tool()
         .stringProperty("path", "Absolute filesystem path of the project directory to open.", required = true)
+        .booleanProperty("autoLink", "Automatically link an unlinked Maven/Gradle build system after opening. Default: false.")
         .intProperty(
             ParamNames.TIMEOUT_SECONDS,
             "Maximum seconds to wait for the project to open and finish indexing. " +
@@ -58,7 +71,7 @@ class OpenProjectTool : AbstractMcpTool() {
 
     private enum class OpenOutcome { OPEN_FAILED, CLOSED_WHILE_WAITING, READY }
 
-    override suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult {
+    override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val path = requiredStringArg(arguments, "path").getOrElse {
             return createErrorResult(it.message ?: "Missing required parameter: path")
         }
@@ -66,6 +79,7 @@ class OpenProjectTool : AbstractMcpTool() {
             return createErrorResult("path must be an absolute path, got: $path")
         }
 
+        val autoLink = arguments["autoLink"]?.jsonPrimitive?.booleanOrNull ?: false
         val timeoutSeconds = arguments[ParamNames.TIMEOUT_SECONDS]?.jsonPrimitive?.intOrNull
             ?: DEFAULT_TIMEOUT_SECONDS
         if (timeoutSeconds <= 0) {
@@ -80,17 +94,27 @@ class OpenProjectTool : AbstractMcpTool() {
         if (!dir.exists()) return createErrorResult("Path does not exist: $path")
         if (!dir.isDirectory) return createErrorResult("Path is not a directory: $path")
 
+        TrustedProjects.setProjectTrusted(Path.of(path), true)
+
         var openedProject: Project? = null
+        var linkMsg: String? = null
         val outcome = withTimeoutOrNull(timeoutSeconds * 1000L) {
             val opened = ProjectManagerEx.getInstanceEx().openProjectAsync(Path.of(path), ProjectUtils.openTask())
                 ?: return@withTimeoutOrNull OpenOutcome.OPEN_FAILED
             openedProject = opened
-            if (ProjectUtils.awaitSmartMode(opened)) OpenOutcome.READY else OpenOutcome.CLOSED_WHILE_WAITING
+            if (!ProjectUtils.awaitSmartMode(opened)) return@withTimeoutOrNull OpenOutcome.CLOSED_WHILE_WAITING
+            if (autoLink) {
+                linkMsg = tryAutoLink(opened, path)
+                ProjectUtils.awaitSmartMode(opened)
+            }
+            OpenOutcome.READY
         }
 
         return when (outcome) {
-            OpenOutcome.READY ->
-                createSuccessResult("Project '${openedProject!!.name}' is open and ready.")
+            OpenOutcome.READY -> {
+                val msg = "Project '${openedProject!!.name}' is open and ready."
+                if (linkMsg != null) createSuccessResult("$msg $linkMsg") else createSuccessResult(msg)
+            }
 
             OpenOutcome.OPEN_FAILED ->
                 createErrorResult("Failed to open project at: $path")
@@ -113,6 +137,24 @@ class OpenProjectTool : AbstractMcpTool() {
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun tryAutoLink(project: Project, path: String): String? {
+        return try {
+            when (val result = BuildSystemLinker.linkBuildSystem(project, path)) {
+                is LinkResult.Linked -> "${result.systemName} project linked."
+                is LinkResult.AlreadyLinked -> null
+                is LinkResult.NoBuildFile -> null
+                is LinkResult.PluginUnavailable -> "Auto-link skipped: ${result.systemName} plugin not available."
+                is LinkResult.Failed -> "Auto-link failed: ${result.error}"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: Exception) {
+            "Auto-link failed: ${e.message}"
         }
     }
 

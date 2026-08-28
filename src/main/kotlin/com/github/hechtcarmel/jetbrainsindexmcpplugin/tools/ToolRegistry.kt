@@ -2,11 +2,12 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.LanguageHandlerRegistry
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.McpServerService
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolDefinition
+import io.modelcontextprotocol.kotlin.sdk.types.Tool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.settings.McpSettings
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.editor.GetActiveFileTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.editor.OpenFileTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.intelligence.GetDiagnosticsTool
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.intelligence.ProjectDiagnosticsTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.navigation.FindClassTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.navigation.FindDefinitionTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.navigation.FindFileTool
@@ -14,6 +15,7 @@ import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.navigation.FindSymbo
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.navigation.FindUsagesTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.navigation.ReadFileTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.navigation.SearchTextTool
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.navigation.SymbolInfoTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.lifecycle.EnrollAllProjectsTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.lifecycle.GetProjectModesTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.lifecycle.LifecycleLogTool
@@ -24,9 +26,11 @@ import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.lifecycle.SetAllProj
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.lifecycle.SetLifecycleLogFileTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.lifecycle.SetProjectModeTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.BuildProjectTool
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.LinkBuildSystemTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.ReloadProjectTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.RunTestsTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.CloseProjectTool
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.CreateModuleTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.GetIndexStatusTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.ImportModulesTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.InstallPluginTool
@@ -66,6 +70,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * - `ide_find_references` - Find all usages of a symbol
  * - `ide_find_definition` - Find symbol definition location
+ * - `ide_symbol_info` - Resolved signature and documentation for the symbol at a position
  * - `ide_find_class` - Class search using CLASS_EP_NAME index
  * - `ide_find_file` - File search using FILE_EP_NAME index
  * - `ide_find_symbol` - Search for symbols by name (universal, popup-backed)
@@ -165,17 +170,11 @@ class ToolRegistry {
      *
      * @return List of enabled tool definitions with name, description, and schema
      */
-    fun getToolDefinitions(): List<ToolDefinition> {
+    fun getToolDefinitions(): List<Tool> {
         val settings = McpSettings.getInstance()
         return tools.values
             .filter { settings.isToolEnabled(it.name) }
-            .map { tool ->
-                ToolDefinition(
-                    name = tool.name,
-                    description = tool.description,
-                    inputSchema = tool.inputSchema
-                )
-            }
+            .map { it.toMcpTool() }
     }
 
     /**
@@ -184,15 +183,13 @@ class ToolRegistry {
      *
      * @return List of all tool definitions
      */
-    fun getAllToolDefinitions(): List<ToolDefinition> {
-        return tools.values.map { tool ->
-            ToolDefinition(
-                name = tool.name,
-                description = tool.description,
-                inputSchema = tool.inputSchema
-            )
-        }
-    }
+    fun getAllToolDefinitions(): List<Tool> = tools.values.map { it.toMcpTool() }
+
+    private fun McpTool.toMcpTool() = Tool(
+        name = name,
+        description = description,
+        inputSchema = inputSchema
+    )
 
     /**
      * Registers all built-in tools.
@@ -253,16 +250,20 @@ class ToolRegistry {
         // Navigation tools (universal)
         register(FindUsagesTool())
         register(FindDefinitionTool())
+        register(SymbolInfoTool())
 
         // Intelligence tools
         register(GetDiagnosticsTool())
+        register(ProjectDiagnosticsTool())
 
         // Project tools
         register(GetIndexStatusTool())
         register(SyncFilesTool())
         register(BuildProjectTool())
         register(ReloadProjectTool())
+        register(LinkBuildSystemTool())
         register(RunTestsTool())
+        register(CreateModuleTool())
         if (PluginDetectors.maven.isAvailable) {
             register(ImportModulesTool())
             register(OpenWorkspaceTool())

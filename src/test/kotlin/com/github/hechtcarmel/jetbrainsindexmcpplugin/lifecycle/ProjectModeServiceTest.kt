@@ -1,6 +1,8 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.lifecycle
 
+import com.intellij.ide.PowerSaveMode
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.util.ui.UIUtil
 
 /**
  * Tests the ProjectModeService state machine using a real application context.
@@ -30,6 +32,10 @@ class ProjectModeServiceTest : BasePlatformTestCase() {
             }
             // Reset persisted state
             service.loadState(ProjectModeService.State())
+            // Drop stale pendingClose entries left by deferred-close tests
+            service.flushPendingCloses()
+            // PSM is IDE-global — restore it so test isolation isn't broken
+            PowerSaveMode.setEnabled(false)
         } finally {
             super.tearDown()
         }
@@ -78,23 +84,29 @@ class ProjectModeServiceTest : BasePlatformTestCase() {
     }
 
     fun testClosedProjectRegistryRoundTrip() {
-        // Simulates what happens across an IDE restart: state is persisted and reloaded
-        val path = "/persisted/project"
-        service.markClosed(path)
+        // Simulates what happens across an IDE restart: state is persisted and reloaded.
+        // Uses a real temp directory — loadState prunes non-existent paths on startup.
+        val dir = java.io.File.createTempFile("lifecycle-roundtrip-", "").apply { delete(); mkdirs() }
+        try {
+            val path = dir.absolutePath
+            service.markClosed(path)
 
-        val persistedState = service.getState()
-        assertTrue(persistedState.closedProjectPaths.contains(path))
+            val persistedState = service.getState()
+            assertTrue(persistedState.closedProjectPaths.contains(path))
 
-        // Simulate restart: create fresh service, load persisted state
-        val fresh = ProjectModeService()
-        fresh.loadState(persistedState)
+            // Simulate restart: create fresh service, load persisted state
+            val fresh = ProjectModeService()
+            fresh.loadState(persistedState)
 
-        assertTrue("Closed path must survive state round-trip", fresh.wasClosedByUs(path))
-        assertEquals(
-            "Mode must be CLOSED after loading state with closed path",
-            ProjectMode.CLOSED,
-            fresh.getMode(path)
-        )
+            assertTrue("Closed path must survive state round-trip", fresh.wasClosedByUs(path))
+            assertEquals(
+                "Mode must be CLOSED after loading state with closed path",
+                ProjectMode.CLOSED,
+                fresh.getMode(path)
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     // ── Mode queries ─────────────────────────────────────────────────────────
@@ -422,5 +434,75 @@ class ProjectModeServiceTest : BasePlatformTestCase() {
         service.transition(project, ProjectMode.ACTIVE)
         service.resetInactivityTimer(project)  // must not throw or change state
         assertEquals(ProjectMode.ACTIVE, service.getMode(project))
+    }
+
+    // ── Power Save Mode reconciliation (Bug: releasing the last managed ──────
+    // project computed anyActive=false over an empty set and turned PSM ON)
+
+    fun testReconcileDisablesPowerSaveModeWhenNoManagedProjects() {
+        PowerSaveMode.setEnabled(true)  // simulate PSM left on by lifecycle management
+        assertTrue(service.getAllManagedModes().isEmpty())  // sanity: nothing managed
+
+        service.reconcilePowerSaveMode()
+
+        assertFalse(
+            "With no managed projects, reconcile must disable Power Save Mode, not enable it",
+            PowerSaveMode.isEnabled()
+        )
+    }
+
+    fun testReleasingLastManagedProjectDisablesPowerSaveMode() {
+        service.enroll(project)
+        UIUtil.dispatchAllInvocationEvents()  // flush enroll's invokeLater reconcile
+        assertTrue(
+            "precondition: PSM must be on while the only managed project is non-active",
+            PowerSaveMode.isEnabled()
+        )
+
+        service.release(project)
+        UIUtil.dispatchAllInvocationEvents()  // flush release's invokeLater reconcile
+
+        assertFalse(
+            "Releasing the last managed project must restore full IDE capabilities (PSM off)",
+            PowerSaveMode.isEnabled()
+        )
+    }
+
+    // ── Deferred close: state must follow the actual close outcome ───────────
+    // (Bug: onClosed recorded CLOSED before closeAndDispose ran and ignored its
+    // result, so a vetoed close left the registry disagreeing with the open
+    // window forever.) The closer lambda replaces the platform boundary only —
+    // light test projects short-circuit canClose, so a real veto cannot be
+    // produced in this fixture.
+
+    fun testDeferredCloseRecordsClosedOnlyAfterSuccessfulClose() {
+        service.enroll(project)
+        val path = project.basePath!!
+
+        service.executeDeferredClose(project, path, "dormant", "timer:close") { true }
+
+        assertTrue("successful close must be recorded", service.wasClosedByUs(path))
+        assertEquals(ProjectMode.CLOSED, service.getMode(path))
+    }
+
+    fun testDeferredCloseVetoIsNotRecordedAsClosed() {
+        service.enroll(project)
+        val path = project.basePath!!
+
+        service.executeDeferredClose(project, path, "dormant", "timer:close") { false }
+
+        assertFalse(
+            "vetoed close must NOT be recorded in closedProjectPaths",
+            service.wasClosedByUs(path)
+        )
+        assertEquals(
+            "vetoed close must fall back to DORMANT",
+            ProjectMode.DORMANT,
+            service.getMode(path)
+        )
+        assertTrue(
+            "vetoed close must enter pendingClose for event-driven retry",
+            service.isInPendingClose(path)
+        )
     }
 }

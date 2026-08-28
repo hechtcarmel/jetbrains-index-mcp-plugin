@@ -1,45 +1,18 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.refactoring
 
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ContentBlock
-import com.intellij.testFramework.IndexingTestUtil
-import com.intellij.openapi.vfs.LocalFileSystem
-import com.intellij.testFramework.fixtures.BasePlatformTestCase
-import java.nio.file.Files
-import java.nio.file.Path
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.testutil.McpPlatformTestCase
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-class ReplaceTextInFileBehaviorTest : BasePlatformTestCase() {
+class ReplaceTextInFileBehaviorTest : McpPlatformTestCase() {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private fun writeProjectFile(relativePath: String, content: String): Path {
-        val basePath = requireNotNull(project.basePath)
-        val path = Path.of(basePath, relativePath)
-        Files.createDirectories(path.parent)
-        Files.writeString(path, content)
-        requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByPath(path.toString())) {
-            "Failed to refresh VFS for test file $path"
-        }
-        IndexingTestUtil.waitUntilIndexesAreReady(project)
-        return path
-    }
-
-    private fun readProjectFileVfs(relativePath: String): String {
-        val basePath = requireNotNull(project.basePath)
-        com.intellij.psi.PsiDocumentManager.getInstance(project).commitAllDocuments()
-        com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments()
-        val vf = LocalFileSystem.getInstance().refreshAndFindFileByPath("$basePath/$relativePath")
-            ?: return Files.readString(Path.of(basePath, relativePath))
-        val doc = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(vf)
-        return doc?.text ?: String(vf.contentsToByteArray())
-    }
-
-    private fun parseResult(result: com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult): ReplaceTextInFileTool.ReplaceTextResult {
-        return json.decodeFromString<ReplaceTextInFileTool.ReplaceTextResult>((result.content.single() as ContentBlock.Text).text)
-    }
+    private fun parseResult(result: CallToolResult): ReplaceTextInFileTool.ReplaceTextResult =
+        json.decodeFromString(toolText(result))
 
     fun testReplaceLiteralTextMultipleOccurrences() = runBlocking {
         writeProjectFile("src/Caller.java", """
@@ -58,7 +31,7 @@ class ReplaceTextInFileBehaviorTest : BasePlatformTestCase() {
             put("replaceText", "(")
         })
 
-        assertFalse("Replace should succeed: ${(result.content.singleOrNull() as? ContentBlock.Text)?.text}", result.isError)
+        assertToolSucceeded("Replace should succeed", result)
         val payload = parseResult(result)
         assertTrue(payload.success)
         assertEquals(3, payload.replacements)
@@ -83,10 +56,77 @@ class ReplaceTextInFileBehaviorTest : BasePlatformTestCase() {
             put("replaceText", "replacement")
         })
 
-        assertFalse(result.isError)
+        assertToolSucceeded("Replace with no match should still succeed", result)
         val payload = parseResult(result)
         assertTrue(payload.success)
         assertEquals(0, payload.replacements)
+        assertNull("No replacements means no affected lines", payload.affectedLines)
+    }
+
+    fun testAffectedLinesLiteralReplacement() = runBlocking {
+        writeProjectFile("src/Lines.java", """
+            public class Lines {
+                int a = OLD; int b = OLD;
+                int c = 1;
+                int d = 2;
+                int e = OLD;
+            }
+        """.trimIndent())
+
+        val result = ReplaceTextInFileTool().execute(project, buildJsonObject {
+            put("file", "src/Lines.java")
+            put("searchText", "OLD")
+            put("replaceText", "NEW")
+        })
+
+        assertToolSucceeded("Replace should succeed", result)
+        val payload = parseResult(result)
+        assertEquals(3, payload.replacements)
+        assertEquals("Two matches on line 2 must collapse to one entry", listOf(2, 5), payload.affectedLines)
+
+        assertFileDoesNotContain("src/Lines.java", "OLD")
+        assertFileContains("src/Lines.java", "int a = NEW; int b = NEW;")
+        assertFileContains("src/Lines.java", "int e = NEW;")
+    }
+
+    fun testAffectedLinesRegexReplacementTracksLineShifts() = runBlocking {
+        writeProjectFile("src/Shift.java", "AAA FOO\nBBB FOO")
+
+        val result = ReplaceTextInFileTool().execute(project, buildJsonObject {
+            put("file", "src/Shift.java")
+            put("searchText", "FOO")
+            put("replaceText", "LONG1\nLONG2")
+            put("regex", true)
+        })
+
+        assertToolSucceeded("Regex replace should succeed", result)
+        val payload = parseResult(result)
+        assertEquals(2, payload.replacements)
+        // The first replacement inserts a newline, pushing the second match from
+        // line 2 of the old text to line 3 of the new text.
+        assertEquals(listOf(1, 3), payload.affectedLines)
+
+        assertFileDoesNotContain("src/Shift.java", "FOO")
+        assertEquals("AAA LONG1\nLONG2\nBBB LONG1\nLONG2", readProjectFileVfs("src/Shift.java"))
+    }
+
+    fun testAffectedLinesCappedAtOneHundred() = runBlocking {
+        val content = (1..150).joinToString("\n") { "// MARK line $it" }
+        writeProjectFile("src/Many.java", content)
+
+        val result = ReplaceTextInFileTool().execute(project, buildJsonObject {
+            put("file", "src/Many.java")
+            put("searchText", "MARK")
+            put("replaceText", "DONE")
+        })
+
+        assertToolSucceeded("Replace should succeed", result)
+        val payload = parseResult(result)
+        assertEquals(150, payload.replacements)
+        assertEquals((1..100).toList(), payload.affectedLines)
+
+        assertFileDoesNotContain("src/Many.java", "MARK")
+        assertFileContains("src/Many.java", "// DONE line 150")
     }
 
     fun testReplaceWithRegex() = runBlocking {
@@ -106,13 +146,13 @@ class ReplaceTextInFileBehaviorTest : BasePlatformTestCase() {
             put("regex", true)
         })
 
-        assertFalse("Regex replace should succeed", result.isError)
+        assertToolSucceeded("Regex replace should succeed", result)
         val payload = parseResult(result)
         assertEquals(2, payload.replacements)
 
-        val content = readProjectFileVfs("src/Logger.java")
-        assertTrue("Should use trace", content.contains("LOG.trace("))
-        assertFalse("Should not have debug", content.contains("LOG.debug("))
+        assertFileContains("src/Logger.java", "LOG.trace(\"first message\")")
+        assertFileContains("src/Logger.java", "LOG.trace(\"second message\")")
+        assertFileDoesNotContain("src/Logger.java", "LOG.debug(")
     }
 
     fun testReplaceCaseInsensitive() = runBlocking {
@@ -131,12 +171,12 @@ class ReplaceTextInFileBehaviorTest : BasePlatformTestCase() {
             put("caseSensitive", false)
         })
 
-        assertFalse(result.isError)
+        assertToolSucceeded("Case-insensitive replace should succeed", result)
         val payload = parseResult(result)
         assertEquals(3, payload.replacements)
 
         val content = readProjectFileVfs("src/Mixed.java")
-        assertFalse(content.lowercase().contains("todo"))
+        assertFalse("No casing of the old identifier should survive", content.lowercase().contains("todo"))
     }
 
     fun testReplaceEmptySearchTextFails() = runBlocking {
@@ -150,7 +190,8 @@ class ReplaceTextInFileBehaviorTest : BasePlatformTestCase() {
             put("replaceText", "x")
         })
 
-        assertTrue("Empty search should fail", result.isError)
+        assertToolFailed("Empty search should fail", result)
+        assertEquals("searchText must not be empty.", toolText(result))
     }
 
     fun testReplaceIdenticalTextFails() = runBlocking {
@@ -164,7 +205,8 @@ class ReplaceTextInFileBehaviorTest : BasePlatformTestCase() {
             put("replaceText", "Same")
         })
 
-        assertTrue("Identical search/replace should fail", result.isError)
+        assertToolFailed("Identical search/replace should fail", result)
+        assertEquals("searchText and replaceText are identical — nothing to replace.", toolText(result))
     }
 
     fun testReplaceFileNotFound() = runBlocking {
@@ -174,10 +216,11 @@ class ReplaceTextInFileBehaviorTest : BasePlatformTestCase() {
             put("replaceText", "b")
         })
 
-        assertTrue("Missing file should fail", result.isError)
+        assertToolFailed("Missing file should fail", result)
+        assertEquals("File not found: src/DoesNotExist.java", toolText(result))
     }
 
-    fun testReplaceTextEscapesNewlines() = runBlocking {
+    fun testReplaceTextWithJsonNewlineInsertsRealNewline() = runBlocking {
         writeProjectFile("src/Imports.java", """
             package io.example;
 
@@ -187,16 +230,24 @@ class ReplaceTextInFileBehaviorTest : BasePlatformTestCase() {
         val result = ReplaceTextInFileTool().execute(project, buildJsonObject {
             put("file", "src/Imports.java")
             put("searchText", "package io.example;")
-            put("replaceText", "package io.example;\\n\\nimport io.example.TaskStatus;")
+            put("replaceText", "package io.example;\n\nimport io.example.TaskStatus;")
         })
 
-        assertFalse("Replace should succeed", result.isError)
-        val payload = parseResult(result)
-        assertEquals(1, payload.replacements)
-
+        assertToolSucceeded("Replace should succeed", result)
         val content = readProjectFileVfs("src/Imports.java")
-        assertTrue("Should contain import on its own line", content.contains("import io.example.TaskStatus;"))
-        assertFalse("Should not contain literal backslash-n", content.contains("\\n"))
+        assertTrue("Should contain import on its own line", content.contains("\nimport io.example.TaskStatus;"))
+    }
+
+    fun testIdenticalSearchAndReplaceIsRejected() = runBlocking {
+        writeProjectFile("src/Same.java", "String s = \"hello\";")
+
+        val result = ReplaceTextInFileTool().execute(project, buildJsonObject {
+            put("file", "src/Same.java")
+            put("searchText", "hello")
+            put("replaceText", "hello")
+        })
+
+        assertToolFailed("Identical search and replace should be rejected", result)
     }
 
     fun testReplaceInvalidRegexFails() = runBlocking {
@@ -211,6 +262,56 @@ class ReplaceTextInFileBehaviorTest : BasePlatformTestCase() {
             put("regex", true)
         })
 
-        assertTrue("Invalid regex should fail", result.isError)
+        assertToolFailed("Invalid regex should fail", result)
+        assertTrue(
+            "Error should name the invalid regex: ${toolText(result)}",
+            toolText(result).startsWith("Invalid regex: ")
+        )
+    }
+
+    fun testReplacePreservesBackslashEscapesInReplaceText() = runBlocking {
+        writeProjectFile("src/Escapes.java", """
+            public class Escapes {
+                String msg = "hello";
+            }
+        """.trimIndent())
+
+        val result = ReplaceTextInFileTool().execute(project, buildJsonObject {
+            put("file", "src/Escapes.java")
+            put("searchText", "\"hello\"")
+            put("replaceText", "\"hello\\nworld\"")
+        })
+
+        assertToolSucceeded("Replace should succeed", result)
+        val content = readProjectFileVfs("src/Escapes.java")
+        assertTrue(
+            "File should contain literal backslash-n (\\n), not a real newline. Got: ${content.replace("\n", "\\n")}",
+            content.contains("\"hello\\nworld\"")
+        )
+        assertFalse(
+            "File should NOT contain 'helloLFworld' (real newline inside the string literal)",
+            content.contains("hello\nworld")
+        )
+    }
+
+    fun testReplacePreservesBackslashesInReplaceText() = runBlocking {
+        writeProjectFile("src/Backslash.java", """
+            public class Backslash {
+                String path = "old";
+            }
+        """.trimIndent())
+
+        val result = ReplaceTextInFileTool().execute(project, buildJsonObject {
+            put("file", "src/Backslash.java")
+            put("searchText", "\"old\"")
+            put("replaceText", "\"C:\\\\Users\\\\test\"")
+        })
+
+        assertToolSucceeded("Replace should succeed", result)
+        val content = readProjectFileVfs("src/Backslash.java")
+        assertTrue(
+            "File should contain double backslashes for Windows path. Got: $content",
+            content.contains("\"C:\\\\Users\\\\test\"")
+        )
     }
 }

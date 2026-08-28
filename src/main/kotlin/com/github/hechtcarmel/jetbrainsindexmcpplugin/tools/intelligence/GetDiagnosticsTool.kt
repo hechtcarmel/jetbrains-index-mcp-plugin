@@ -2,7 +2,7 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.intelligence
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.BuildDiagnosticsCacheService
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.BuildMessage
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.DiagnosticsResult
@@ -10,6 +10,7 @@ import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.IntentionInfo
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.TestResultInfo
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.TestSummary
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.TestResultsCollector
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.intention.IntentionManager
@@ -42,7 +43,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * - Test results from open test run tabs
  *
  * File diagnostics use open-editor daemon highlights when the file is already
- * open, and public batch code-smell analysis for closed files.
+ * open, and public batch code-smell analysis for closed files. Either way the file is
+ * re-read from disk first, so an out-of-band edit is analyzed as written.
  */
 class GetDiagnosticsTool : AbstractMcpTool() {
 
@@ -56,18 +58,18 @@ class GetDiagnosticsTool : AbstractMcpTool() {
     override val description = """
         Get code diagnostics from multiple sources: file analysis (errors, warnings, intentions), build output (compiler errors/warnings from last build), and test results (from open test run tabs).
 
-        Returns: problems with severity and location, available intentions/quick fixes, build errors, and test results with error messages and stack traces.
+        Returns: problems with severity and location, available intentions/quick fixes, build errors, and test results with error messages and stack traces. The analysisMode field reports which provider produced the file problems: "open_daemon" (file open in an editor) or "closed_batch" (public batch analysis); null when no analysis ran.
 
         At least one source must be active: provide 'file' for code analysis, 'includeBuildErrors' for build output, or 'includeTestResults' for test results. Can combine all three.
 
-        File analysis uses fresh daemon highlights for files that are already open in an editor. Closed files use public batch analysis, so weak warnings and quick-fix intentions may be less complete unless the file is open.
+        File analysis uses fresh daemon highlights for files that are already open in an editor. Closed files use public batch analysis, so weak warnings and quick-fix intentions may be less complete unless the file is open. The analyzed file is re-read from disk first, so results reflect edits made outside the IDE without calling ide_sync_files. For diagnostics across many files or the whole project with per-file coverage metadata, use ide_project_diagnostics.
 
         Parameters: file (optional, enables code analysis), line + column (optional, for intentions, requires file), startLine/endLine (optional, requires file), includeBuildErrors (optional), includeTestResults (optional), severity (optional, default 'all'), testResultFilter (optional, default 'failed'), maxBuildErrors (optional, default 100), maxTestResults (optional, default 100).
 
         Example: {"file": "src/MyClass.java"} or {"includeBuildErrors": true, "severity": "errors"} or {"file": "src/MyClass.java", "includeBuildErrors": true, "includeTestResults": true}
     """.trimIndent()
 
-    override val inputSchema: JsonObject = SchemaBuilder.tool()
+    override val inputSchema: ToolSchema = SchemaBuilder.tool()
         .projectPath()
         .file(required = false, description = "Path to file relative to project root (e.g., 'src/main/java/com/example/MyClass.java'). Optional — enables per-file code analysis.")
         .intProperty("line", "1-based line number for intention lookup. Optional, defaults to 1. Requires file.")
@@ -82,7 +84,7 @@ class GetDiagnosticsTool : AbstractMcpTool() {
         .intProperty(ParamNames.MAX_TEST_RESULTS, "Max test results to return. Default: 100, max: 500.")
         .build()
 
-    override suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult {
+    override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         // Parse arguments
         val filePath = arguments["file"]?.jsonPrimitive?.content
         val line = arguments["line"]?.jsonPrimitive?.intOrNull ?: 1
@@ -112,6 +114,7 @@ class GetDiagnosticsTool : AbstractMcpTool() {
         var analysisFresh: Boolean? = null
         var analysisTimedOut: Boolean? = null
         var analysisMessage: String? = null
+        var analysisMode: String? = null
 
         if (filePath != null) {
             requireSmartMode(project)
@@ -128,10 +131,17 @@ class GetDiagnosticsTool : AbstractMcpTool() {
                 endLine = endLine,
                 maxProblems = MAX_PROBLEMS
             )
+            // analyzeFile refreshes the file from disk, so it can discover the file is gone; the
+            // VirtualFile is then invalid and every PSI lookup below it throws.
+            if (!virtualFile.isValid) {
+                return createErrorResult("File no longer exists on disk: $filePath")
+            }
+
             problems = analysisResult.problems
             analysisFresh = analysisResult.analysisFresh
             analysisTimedOut = analysisResult.analysisTimedOut
             analysisMessage = analysisResult.analysisMessage
+            analysisMode = analysisResult.analysisMode
             intentions = analyzeIntentions(
                 project = project,
                 fileEditorManager = fileEditorManager,
@@ -193,6 +203,7 @@ class GetDiagnosticsTool : AbstractMcpTool() {
             analysisFresh = analysisFresh,
             analysisTimedOut = analysisTimedOut,
             analysisMessage = analysisMessage,
+            analysisMode = analysisMode,
             buildErrors = buildErrors,
             buildErrorCount = buildErrorCount,
             buildWarningCount = buildWarningCount,

@@ -120,6 +120,10 @@ class McpSettingsUnitTest : TestCase() {
     fun testDefaultDisabledToolsComeFromSingleConstant() {
         assertEquals(McpSettings.DEFAULT_DISABLED_TOOLS, McpSettings.State().disabledTools)
         assertTrue(McpSettings.DEFAULT_DISABLED_TOOLS.contains(ToolNames.IMPORT_MODULES))
+        assertTrue(
+            "New tools ship opt-in",
+            McpSettings.DEFAULT_DISABLED_TOOLS.contains(ToolNames.SYMBOL_INFO)
+        )
     }
 
     fun testLoadStateMigratesLegacyDisabledTools() {
@@ -173,7 +177,7 @@ class McpSettingsUnitTest : TestCase() {
         settings.setToolEnabled(ToolNames.IMPORT_MODULES, true)
 
         assertTrue(settings.isToolEnabled(ToolNames.IMPORT_MODULES))
-        assertEquals(5, settings.state.settingsSchemaVersion)
+        assertEquals(9, settings.state.settingsSchemaVersion)
     }
 
     fun testUpdateToolEnabledStatesPreservesHiddenDisabledTools() {
@@ -191,7 +195,7 @@ class McpSettingsUnitTest : TestCase() {
         assertFalse("Hidden disabled tool must stay disabled", settings.isToolEnabled(ToolNames.IMPORT_MODULES))
         assertFalse("Visible disabled checkbox must disable the tool", settings.isToolEnabled(ToolNames.INDEX_STATUS))
         assertTrue("Visible enabled checkbox must enable the tool", settings.isToolEnabled(ToolNames.RELOAD_PROJECT))
-        assertEquals(5, settings.state.settingsSchemaVersion)
+        assertEquals(9, settings.state.settingsSchemaVersion)
     }
 
     fun testMcpSettingsGetStateReturnsCurrentState() {
@@ -233,6 +237,42 @@ class McpSettingsUnitTest : TestCase() {
 
         assertEquals(McpSettings.ResponseFormat.TOON, settings.responseFormat)
         assertEquals(McpSettings.ResponseFormat.TOON, settings.state.responseFormat)
+    }
+
+    fun testSchemaVersion6MigrationKeepsProjectDiagnosticsDisabled() {
+        val settings = McpSettings()
+        val disabled = (McpSettings.DEFAULT_DISABLED_TOOLS - ToolNames.PROJECT_DIAGNOSTICS).toMutableSet()
+
+        settings.loadState(McpSettings.State(disabledTools = disabled, settingsSchemaVersion = 6))
+
+        assertFalse(
+            "${ToolNames.PROJECT_DIAGNOSTICS} should be disabled after v6→v7 migration",
+            settings.isToolEnabled(ToolNames.PROJECT_DIAGNOSTICS)
+        )
+    }
+
+    fun testSchemaVersion8MigrationKeepsSymbolInfoDisabled() {
+        val settings = McpSettings()
+        val disabled = (McpSettings.DEFAULT_DISABLED_TOOLS - ToolNames.SYMBOL_INFO).toMutableSet()
+
+        settings.loadState(McpSettings.State(disabledTools = disabled, settingsSchemaVersion = 8))
+
+        assertFalse(
+            "${ToolNames.SYMBOL_INFO} should be disabled after v8\u2192v9 migration",
+            settings.isToolEnabled(ToolNames.SYMBOL_INFO)
+        )
+    }
+
+    fun testSchemaVersion5MigrationKeepsCreateModuleDisabled() {
+        val settings = McpSettings()
+        val disabled = (McpSettings.DEFAULT_DISABLED_TOOLS - ToolNames.CREATE_MODULE).toMutableSet()
+
+        settings.loadState(McpSettings.State(disabledTools = disabled, settingsSchemaVersion = 5))
+
+        assertFalse(
+            "${ToolNames.CREATE_MODULE} should be disabled after v5→v6 migration",
+            settings.isToolEnabled(ToolNames.CREATE_MODULE)
+        )
     }
 
     // Edge case tests

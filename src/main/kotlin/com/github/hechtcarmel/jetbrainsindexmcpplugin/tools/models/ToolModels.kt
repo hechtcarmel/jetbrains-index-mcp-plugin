@@ -21,6 +21,21 @@ data class UsageLocation(
     val astPath: List<String>,
 )
 
+/**
+ * The declaration a reference search actually targeted. Position-based lookups snap to the
+ * nearest enclosing named element (e.g. a position on a comment resolves to the commented
+ * method or class), so this echo lets clients detect when the search ran against a different
+ * symbol than the one they aimed at.
+ */
+@Serializable
+data class ResolvedSymbolInfo(
+    val name: String?,
+    val kind: String?,
+    val container: String?,
+    val file: String?,
+    val line: Int?
+)
+
 @Serializable
 data class FindUsagesResult(
     val usages: List<UsageLocation>,
@@ -31,7 +46,11 @@ data class FindUsagesResult(
     val totalCollected: Int = 0,
     val offset: Int = 0,
     val pageSize: Int = 0,
-    val stale: Boolean = false
+    val stale: Boolean = false,
+    val resolvedSymbol: ResolvedSymbolInfo? = null,
+    // When false, totalCount is a lower bound ("at least N") — the search hit the internal
+    // collection cap before enumerating every reference.
+    val totalIsExact: Boolean = true
 )
 
 // find_definition output
@@ -43,6 +62,56 @@ data class DefinitionResult(
     val preview: String,
     val symbolName: String,
     val astPath: List<String>
+)
+
+// ide_symbol_info output
+
+/**
+ * One parameter of a resolved callable signature.
+ *
+ * [type] is the type as the extractor resolved it — for Java PSI that is
+ * `PsiType.getCanonicalText()`, i.e. fully qualified and resolved through imports, type
+ * aliases and generics, which is the whole point of the tool.
+ */
+@Serializable
+data class SymbolParameterInfo(
+    val name: String?,
+    val type: String
+)
+
+/**
+ * Resolved declaration facts for a symbol at a position: what `ide_find_definition` cannot
+ * give because it returns source text as written.
+ *
+ * [signatureSource] states how [signature] was produced, so a client can tell a fully
+ * resolved signature from an IDE-rendered one from a raw source line:
+ * - `java_psi` — built from Java PSI. [parameters] and [returnType] are fully qualified.
+ * - `quick_navigation` — the language's own documentation provider rendered it (the
+ *   Ctrl/Cmd-hover text). Resolved by that language's rules; type names are as the provider
+ *   chooses to render them, so they may be short.
+ * - `element_text` — no documentation provider produced anything; the declaration's own
+ *   source line is echoed back.
+ */
+@Serializable
+data class SymbolInfoResult(
+    val name: String,
+    val kind: String?,
+    val qualifiedName: String?,
+    val signature: String,
+    val signatureSource: String,
+    val parameters: List<SymbolParameterInfo>? = null,
+    val returnType: String? = null,
+    val typeParameters: List<String>? = null,
+    val thrownTypes: List<String>? = null,
+    val modifiers: List<String>? = null,
+    val visibility: String? = null,
+    val containingDeclaration: String? = null,
+    val documentation: String? = null,
+    val documentationTruncated: Boolean = false,
+    val file: String? = null,
+    val line: Int? = null,
+    val column: Int? = null,
+    val language: String? = null
 )
 
 // ide_read_file output
@@ -126,6 +195,7 @@ data class DiagnosticsResult(
     val analysisFresh: Boolean? = null,
     val analysisTimedOut: Boolean? = null,
     val analysisMessage: String? = null,
+    val analysisMode: String? = null,
     val buildErrors: List<BuildMessage>? = null,
     val buildErrorCount: Int? = null,
     val buildWarningCount: Int? = null,
@@ -134,6 +204,48 @@ data class DiagnosticsResult(
     val testResults: List<TestResultInfo>? = null,
     val testSummary: TestSummary? = null,
     val testResultsTruncated: Boolean? = null
+)
+
+// ide_project_diagnostics output
+@Serializable
+data class FileCoverageInfo(
+    val file: String,
+    val state: String,
+    val reason: String? = null
+)
+
+@Serializable
+data class ProjectDiagnosticsResult(
+    val complete: Boolean,
+    val status: String,
+    val filesConsidered: Int,
+    val filesAnalyzed: Int,
+    val filesAnalyzedOpenDaemon: Int,
+    val filesAnalyzedClosedBatch: Int,
+    val filesTimedOut: Int,
+    val filesFailed: Int,
+    val filesSkipped: Int,
+    val filesNotAnalyzed: Int,
+    val incompleteFiles: List<FileCoverageInfo>,
+    val incompleteFilesTruncated: Boolean,
+    val problems: List<ProblemInfo>,
+    val problemCount: Int,
+    val errorCount: Int,
+    val warningCount: Int,
+    val problemsTruncated: Boolean,
+    val durationMs: Long,
+    val analysisMessage: String
+)
+
+@Serializable
+data class ProjectDiagnosticsInProgressResult(
+    val status: String,
+    val analysisId: String,
+    val elapsedSeconds: Long,
+    val filesProcessed: Int,
+    val filesConsidered: Int,
+    val timeoutSeconds: Int,
+    val message: String
 )
 
 @Serializable
@@ -377,7 +489,8 @@ enum class TestStatus {
 data class TestRunEntry(
     val name: String,
     val status: TestStatus,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val stackTrace: String? = null
 )
 
 @Serializable
@@ -391,6 +504,43 @@ data class RunTestsResult(
     val errors: Int,
     val total: Int,
     val tests: List<TestRunEntry>
+)
+
+/**
+ * Returned by ide_run_tests instead of blocking past the MCP client's own request timeout
+ * (issue #277): the run keeps executing in the IDE and the agent re-calls with [runId].
+ */
+@Serializable
+data class RunTestsInProgressResult(
+    val status: String,
+    val runId: String,
+    val configName: String,
+    val elapsedSeconds: Long,
+    val timeoutSeconds: Int,
+    val message: String
+)
+
+/**
+ * Returned by ide_build_project instead of blocking past the MCP client's own request timeout
+ * (same root cause as issue #277): the build keeps executing in the IDE and the agent re-calls
+ * with [buildId]. [timeoutSeconds] is null for unbounded builds (the tool's historical default).
+ */
+@Serializable
+data class BuildInProgressResult(
+    val status: String,
+    val buildId: String,
+    val elapsedSeconds: Long,
+    val timeoutSeconds: Int?,
+    val message: String
+)
+
+@Serializable
+data class LinkInProgressResult(
+    val status: String,
+    val linkId: String,
+    val systemName: String,
+    val elapsedSeconds: Long,
+    val message: String
 )
 
 // ide_search_text output

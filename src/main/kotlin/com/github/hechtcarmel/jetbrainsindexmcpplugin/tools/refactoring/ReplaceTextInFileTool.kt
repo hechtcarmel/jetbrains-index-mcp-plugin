@@ -2,9 +2,10 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.refactoring
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ToolNames
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.ProjectUtils
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
@@ -37,11 +38,11 @@ class ReplaceTextInFileTool : AbstractMcpTool() {
         - {"file": "src/Utils.java", "searchText": "LOG\\.debug\\((.*)\\)", "replaceText": "LOG.trace($1)", "regex": true}
     """.trimIndent()
 
-    override val inputSchema: JsonObject = SchemaBuilder.tool()
+    override val inputSchema: ToolSchema = SchemaBuilder.tool()
         .projectPath()
         .file()
         .stringProperty("searchText", "Text to find. Treated as literal unless regex is true.", required = true)
-        .stringProperty("replaceText", "Replacement text. Supports regex group references ($1, $2) when regex is true.", required = true)
+        .stringProperty("replaceText", "Replacement text. Passed through as-is (no escape processing). Supports regex group references (\$1, \$2) when regex is true.", required = true)
         .booleanProperty(ParamNames.REGEX, "Treat searchText as a regular expression. Default: false.")
         .booleanProperty(ParamNames.CASE_SENSITIVE, "Case-sensitive matching. Default: true.")
         .build()
@@ -51,10 +52,11 @@ class ReplaceTextInFileTool : AbstractMcpTool() {
         val success: Boolean,
         val file: String,
         val replacements: Int,
-        val message: String
+        val message: String,
+        val affectedLines: List<Int>? = null
     )
 
-    override suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult {
+    override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val filePath = arguments[ParamNames.FILE]?.jsonPrimitive?.content
             ?: return createErrorResult("Missing required parameter: file")
         val searchText = arguments["searchText"]?.jsonPrimitive?.content
@@ -67,14 +69,14 @@ class ReplaceTextInFileTool : AbstractMcpTool() {
         if (searchText.isEmpty()) {
             return createErrorResult("searchText must not be empty.")
         }
+
         if (searchText == replaceText) {
             return createErrorResult("searchText and replaceText are identical — nothing to replace.")
         }
 
-        val effectiveReplaceText = unescapeText(replaceText)
-
         val virtualFile = resolveFile(project, filePath)
             ?: return createErrorResult("File not found: $filePath")
+        ensureWritable(virtualFile)?.let { return it }
 
         val regex = if (isRegex) {
             try {
@@ -87,20 +89,28 @@ class ReplaceTextInFileTool : AbstractMcpTool() {
 
         var replacements = 0
         var relativePath = filePath
+        var affectedLines: List<Int>? = null
 
         suspendingWriteAction(project, "Replace text in $filePath") {
             val document = FileDocumentManager.getInstance().getDocument(virtualFile)
                 ?: throw Exception("Cannot get document for $filePath")
 
             val text = document.text
+            // Start offsets of each replacement, expressed in the NEW text's coordinates,
+            // so they can be mapped to line numbers after setText.
+            val replacementOffsets = mutableListOf<Int>()
 
             val newText = if (regex != null) {
+                var offsetDelta = 0
                 regex.replace(text) { matchResult ->
                     replacements++
-                    effectiveReplaceText.replace(Regex("\\$(\\d+)")) { groupRef ->
+                    val replacement = replaceText.replace(Regex("\\$(\\d+)")) { groupRef ->
                         val groupIndex = groupRef.groupValues[1].toIntOrNull() ?: 0
                         matchResult.groupValues.getOrElse(groupIndex) { groupRef.value }
                     }
+                    replacementOffsets.add(matchResult.range.first + offsetDelta)
+                    offsetDelta += replacement.length - matchResult.value.length
+                    replacement
                 }
             } else {
                 val sb = StringBuilder()
@@ -110,7 +120,8 @@ class ReplaceTextInFileTool : AbstractMcpTool() {
                     val idx = text.indexOf(searchText, pos, ignoreCase = !caseSensitive)
                     if (idx == -1) break
                     sb.append(text, pos, idx)
-                    sb.append(effectiveReplaceText)
+                    replacementOffsets.add(sb.length)
+                    sb.append(replaceText)
                     replacements++
                     pos = idx + searchLen
                 }
@@ -120,6 +131,11 @@ class ReplaceTextInFileTool : AbstractMcpTool() {
 
             if (replacements > 0) {
                 document.setText(newText)
+                affectedLines = replacementOffsets.asSequence()
+                    .map { document.getLineNumber(it) + 1 }
+                    .distinct()
+                    .take(MAX_AFFECTED_LINES)
+                    .toList()
                 PsiDocumentManager.getInstance(project).commitDocument(document)
                 FileDocumentManager.getInstance().saveDocument(document)
             }
@@ -140,26 +156,13 @@ class ReplaceTextInFileTool : AbstractMcpTool() {
             success = true,
             file = relativePath,
             replacements = replacements,
-            message = "Replaced $replacements occurrence(s) in $relativePath"
+            message = "Replaced $replacements occurrence(s) in $relativePath",
+            affectedLines = affectedLines
         ))
     }
 
-    private fun unescapeText(text: String): String {
-        val sb = StringBuilder(text.length)
-        var i = 0
-        while (i < text.length) {
-            if (text[i] == '\\' && i + 1 < text.length) {
-                when (text[i + 1]) {
-                    'n' -> { sb.append('\n'); i += 2 }
-                    't' -> { sb.append('\t'); i += 2 }
-                    '\\' -> { sb.append('\\'); i += 2 }
-                    else -> { sb.append(text[i]); i++ }
-                }
-            } else {
-                sb.append(text[i])
-                i++
-            }
-        }
-        return sb.toString()
+    private companion object {
+        const val MAX_AFFECTED_LINES = 100
     }
+
 }

@@ -1,16 +1,22 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.intelligence
 
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.testutil.isFailure
+
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.BuildDiagnosticsCacheService
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ContentBlock
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import io.modelcontextprotocol.kotlin.sdk.types.ImageContent
+import io.modelcontextprotocol.kotlin.sdk.types.TextContent
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.settings.McpSettings
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.BuildMessage
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.DiagnosticsResult
 import com.intellij.codeInsight.CodeSmellInfo
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.daemon.impl.HighlightInfoType
+import com.intellij.ide.PowerSaveMode
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.WriteAction
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -57,7 +63,7 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
             put("file", "src/Broken.java")
         })
 
-        assertFalse("Diagnostics should succeed: ${renderResult(result)}", result.isError)
+        assertFalse("Diagnostics should succeed: ${renderResult(result)}", result.isFailure)
 
         val diagnostics = decodeDiagnostics(result)
         assertTrue("Expected fresh file analysis", diagnostics.analysisFresh == true)
@@ -74,6 +80,11 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
         assertTrue(
             "Closed-file analysis should explain missing intentions",
             diagnostics.analysisMessage?.contains("Intentions are unavailable because the file is not open in an editor.") == true
+        )
+        assertEquals(
+            "Closed-file analysis must report the closed_batch mode",
+            DiagnosticsAnalysisService.MODE_CLOSED_BATCH,
+            diagnostics.analysisMode
         )
         assertFalse("Diagnostics should not auto-open the file", fileEditorManager.isFileOpen(brokenFile.virtualFile))
     }
@@ -103,11 +114,12 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
                 put("file", "src/TimeoutExample.java")
             })
 
-            assertFalse("Timeout should be reported in-band: ${renderResult(result)}", result.isError)
+            assertFalse("Timeout should be reported in-band: ${renderResult(result)}", result.isFailure)
 
             val diagnostics = decodeDiagnostics(result)
             assertTrue("Analysis should be marked timed out", diagnostics.analysisTimedOut == true)
             assertFalse("Timed out analysis should not be marked fresh", diagnostics.analysisFresh == true)
+            assertNull("A timed-out analysis produced no result, so analysisMode must be null", diagnostics.analysisMode)
             assertTrue(
                 "Expected timeout explanation",
                 diagnostics.analysisMessage?.contains("timed out", ignoreCase = true) == true
@@ -152,7 +164,7 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
                 put("file", "src/OpenEditorExample.java")
             })
 
-            assertFalse("Diagnostics should succeed for open-editor analysis: ${renderResult(result)}", result.isError)
+            assertFalse("Diagnostics should succeed for open-editor analysis: ${renderResult(result)}", result.isFailure)
 
             val diagnostics = decodeDiagnostics(result)
             assertTrue("Expected the open-editor analysis path to be used", openPathUsed)
@@ -161,12 +173,122 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
             assertEquals("Expected one synthetic problem", 1, diagnostics.problemCount)
             assertEquals("Synthetic weak warning", diagnostics.problems?.singleOrNull()?.message)
             assertEquals("WEAK_WARNING", diagnostics.problems?.singleOrNull()?.severity)
+            assertEquals(
+                "Open-editor analysis must report the open_daemon mode",
+                DiagnosticsAnalysisService.MODE_OPEN_DAEMON,
+                diagnostics.analysisMode
+            )
             assertFalse(
                 "Open-editor analysis should not advertise closed-file limitations",
                 diagnostics.analysisMessage?.contains("Closed-file diagnostics use public batch analysis") == true
             )
         } finally {
             service.openFileAnalysisOverride = originalRunner
+        }
+    }
+
+    fun testOpenFileWithPowerSaveModeFallsBackToBatchAnalysis() = runBlocking {
+        val brokenFile = createProjectFile(
+            "PsmBroken.java",
+            """
+            class PsmBroken {
+                void test() {
+                    UnknownType value = null;
+                }
+            }
+            """.trimIndent()
+        )
+
+        val fileEditorManager = FileEditorManager.getInstance(project)
+        val originalPowerSaveMode = PowerSaveMode.isEnabled()
+
+        try {
+            ApplicationManager.getApplication().invokeAndWait {
+                fileEditorManager.openFile(brokenFile.virtualFile, true)
+            }
+            assertTrue("PsmBroken.java should be open in an editor", fileEditorManager.isFileOpen(brokenFile.virtualFile))
+
+            PowerSaveMode.setEnabled(true)
+
+            val result = GetDiagnosticsTool().execute(project, buildJsonObject {
+                put("file", "src/PsmBroken.java")
+            })
+
+            assertFalse("Diagnostics should succeed under Power Save Mode: ${renderResult(result)}", result.isFailure)
+
+            val diagnostics = decodeDiagnostics(result)
+            assertTrue(
+                "Expected at least one problem from the batch fallback, got: ${diagnostics.problems}",
+                (diagnostics.problemCount ?: 0) > 0
+            )
+            assertTrue(
+                "Expected unresolved symbol diagnostics from the batch fallback",
+                diagnostics.problems.orEmpty().any { it.message.contains("UnknownType") || it.message.contains("Cannot resolve") }
+            )
+            assertFalse("Batch fallback should not be reported as timed out", diagnostics.analysisTimedOut == true)
+            assertTrue(
+                "Analysis message should disclose that Power Save Mode disabled the highlighting daemon, got: ${diagnostics.analysisMessage}",
+                diagnostics.analysisMessage?.contains("Power Save Mode") == true
+            )
+        } finally {
+            PowerSaveMode.setEnabled(originalPowerSaveMode)
+            ApplicationManager.getApplication().invokeAndWait {
+                fileEditorManager.closeFile(brokenFile.virtualFile)
+            }
+        }
+    }
+
+    fun testOpenFileWithIdleDaemonFallsBackToBatchAnalysis() = runBlocking {
+        val brokenFile = createProjectFile(
+            "IdleDaemonBroken.java",
+            """
+            class IdleDaemonBroken {
+                void test() {
+                    UnknownType value = null;
+                }
+            }
+            """.trimIndent()
+        )
+
+        val fileEditorManager = FileEditorManager.getInstance(project)
+        assertFalse("Power Save Mode must be off for the idle-daemon scenario", PowerSaveMode.isEnabled())
+
+        try {
+            ApplicationManager.getApplication().invokeAndWait {
+                fileEditorManager.openFile(brokenFile.virtualFile, true)
+            }
+            assertTrue("IdleDaemonBroken.java should be open in an editor", fileEditorManager.isFileOpen(brokenFile.virtualFile))
+
+            // In headless platform tests the highlighting daemon never self-runs, so the
+            // open-editor wait sees a stable empty markup model without any proof that passes ran.
+            val result = GetDiagnosticsTool().execute(project, buildJsonObject {
+                put("file", "src/IdleDaemonBroken.java")
+            })
+
+            assertFalse("Diagnostics should succeed with an idle daemon: ${renderResult(result)}", result.isFailure)
+
+            val diagnostics = decodeDiagnostics(result)
+            assertTrue(
+                "Expected at least one problem from the batch fallback, got: ${diagnostics.problems}",
+                (diagnostics.problemCount ?: 0) > 0
+            )
+            assertTrue(
+                "Expected unresolved symbol diagnostics from the batch fallback",
+                diagnostics.problems.orEmpty().any { it.message.contains("UnknownType") || it.message.contains("Cannot resolve") }
+            )
+            assertFalse("Idle-daemon fallback should not be reported as timed out", diagnostics.analysisTimedOut == true)
+            assertTrue(
+                "Analysis message should disclose that the daemon did not run, got: ${diagnostics.analysisMessage}",
+                diagnostics.analysisMessage?.contains("daemon did not run") == true
+            )
+            assertFalse(
+                "Idle-daemon fallback must stay distinguishable from the timeout fallback",
+                diagnostics.analysisMessage?.contains("timed out") == true
+            )
+        } finally {
+            ApplicationManager.getApplication().invokeAndWait {
+                fileEditorManager.closeFile(brokenFile.virtualFile)
+            }
         }
     }
 
@@ -273,7 +395,7 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
                 put("file", "src/FreshnessExample.java")
             })
 
-            assertFalse("Diagnostics should succeed after external edit: ${renderResult(result)}", result.isError)
+            assertFalse("Diagnostics should succeed after external edit: ${renderResult(result)}", result.isFailure)
 
             val diagnostics = decodeDiagnostics(result)
             assertTrue("Expected fresh file analysis after external edit", diagnostics.analysisFresh == true)
@@ -284,6 +406,156 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
         } finally {
             settings.syncExternalChanges = originalSyncSetting
         }
+    }
+
+    fun testRefreshesTargetFileFromDiskWhenAutoSyncDisabled() = runBlocking {
+        createProjectFile(
+            "StaleExample.java",
+            """
+            class StaleExample {
+                void test() {
+                    AlphaType value = null;
+                }
+            }
+            """.trimIndent()
+        )
+
+        val settings = McpSettings.getInstance()
+        val originalSyncSetting = settings.syncExternalChanges
+        val filePath = sourceRootPath().resolve("StaleExample.java")
+
+        try {
+            settings.syncExternalChanges = false
+
+            // The first call loads the file into the VFS content cache and the document, which is
+            // what makes a later out-of-band disk write invisible.
+            val baseline = GetDiagnosticsTool().execute(project, buildJsonObject {
+                put("file", "src/StaleExample.java")
+            })
+            assertFalse("Baseline diagnostics should succeed: ${renderResult(baseline)}", baseline.isFailure)
+            assertTrue(
+                "Baseline should report the pre-edit symbol: ${renderResult(baseline)}",
+                decodeDiagnostics(baseline).problems.orEmpty().any { it.message.contains("AlphaType") }
+            )
+
+            // An external agent rewrote the file and nothing told the VFS about it.
+            Files.writeString(
+                filePath,
+                """
+                class StaleExample {
+                    void test() {
+                        BetaType value = null;
+                    }
+                }
+                """.trimIndent()
+            )
+
+            val result = GetDiagnosticsTool().execute(project, buildJsonObject {
+                put("file", "src/StaleExample.java")
+            })
+
+            assertFalse("Diagnostics should succeed: ${renderResult(result)}", result.isFailure)
+
+            val problems = decodeDiagnostics(result).problems.orEmpty()
+            assertTrue(
+                "Diagnostics missed the post-edit symbol, so it analyzed stale VFS content: ${renderResult(result)}",
+                problems.any { it.message.contains("BetaType") }
+            )
+            assertFalse(
+                "Diagnostics still reports the pre-edit symbol, so it analyzed stale VFS content: ${renderResult(result)}",
+                problems.any { it.message.contains("AlphaType") }
+            )
+        } finally {
+            settings.syncExternalChanges = originalSyncSetting
+        }
+    }
+
+    fun testUnsavedEditorChangesSurviveTheDiskRefresh() = runBlocking {
+        val psiFile = createProjectFile(
+            "UnsavedExample.java",
+            """
+            class UnsavedExample {
+                void test() {
+                    DiskType value = null;
+                }
+            }
+            """.trimIndent()
+        )
+        val virtualFile = psiFile.virtualFile
+        val fileEditorManager = FileEditorManager.getInstance(project)
+        val editorText = "class UnsavedExample { void test() { EditorOnlyType value = null; } }"
+
+        try {
+            ApplicationManager.getApplication().invokeAndWait { fileEditorManager.openFile(virtualFile, true) }
+            val document = FileDocumentManager.getInstance().getDocument(virtualFile)!!
+            WriteAction.runAndWait<Throwable> { document.setText(editorText) }
+            assertTrue(
+                "Precondition: the document must be unsaved",
+                FileDocumentManager.getInstance().isFileModified(virtualFile)
+            )
+
+            // Disk moves underneath the unsaved editor.
+            Files.writeString(
+                sourceRootPath().resolve("UnsavedExample.java"),
+                "class UnsavedExample { void test() { NewDiskType value = null; } }"
+            )
+
+            val result = GetDiagnosticsTool().execute(project, buildJsonObject {
+                put("file", "src/UnsavedExample.java")
+            })
+
+            // Refreshing over an unsaved document raises IntelliJ's memory-vs-disk conflict —
+            // a hard error under the test framework, a reload prompt in the IDE.
+            assertFalse("Diagnostics must not raise a memory-disk conflict: ${renderResult(result)}", result.isFailure)
+            assertEquals(
+                "The editor's unsaved text is the newer copy and must win over disk",
+                editorText,
+                FileDocumentManager.getInstance().getDocument(virtualFile)!!.text
+            )
+            assertTrue(
+                "The document must still be unsaved — the refresh must not have reloaded it",
+                FileDocumentManager.getInstance().isFileModified(virtualFile)
+            )
+        } finally {
+            // Deliberately NOT FileDocumentManager.reloadFiles(): that resolves the memory-disk
+            // conflict, and the conflict surfacing at teardown is what proves the guard works.
+            // Matching disk to the document leaves nothing divergent for later tests instead.
+            ApplicationManager.getApplication().invokeAndWait { fileEditorManager.closeFile(virtualFile) }
+            Files.writeString(sourceRootPath().resolve("UnsavedExample.java"), editorText)
+        }
+    }
+
+    fun testReportsFileDeletedOnDiskInsteadOfAnalyzingTheStaleCopy() = runBlocking {
+        createProjectFile(
+            "VanishExample.java",
+            """
+            class VanishExample {
+                void test() {
+                    GoneType value = null;
+                }
+            }
+            """.trimIndent()
+        )
+
+        // Warm the VFS/document caches through a real call, so the file survives in cache.
+        val baseline = GetDiagnosticsTool().execute(project, buildJsonObject {
+            put("file", "src/VanishExample.java")
+        })
+        assertFalse("Baseline diagnostics should succeed: ${renderResult(baseline)}", baseline.isFailure)
+
+        Files.delete(sourceRootPath().resolve("VanishExample.java"))
+
+        val result = GetDiagnosticsTool().execute(project, buildJsonObject {
+            put("file", "src/VanishExample.java")
+        })
+
+        // Refreshing invalidates the VirtualFile; every PSI lookup past that point throws
+        // InvalidVirtualFileAccessException unless the tool checks.
+        assertTrue("A deleted file must be reported, not analyzed from cache", result.isFailure)
+        assertTrue(
+            "The error should name the deleted file, got: ${renderResult(result)}",
+            renderResult(result).contains("no longer exists")
+        )
     }
 
     fun testFiltersClosedFileProblemsByRequestedSeverity() = runBlocking {
@@ -322,7 +594,7 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
                 put("severity", "errors")
             })
 
-            assertFalse("Diagnostics should succeed for error-only severity: ${renderResult(result)}", result.isError)
+            assertFalse("Diagnostics should succeed for error-only severity: ${renderResult(result)}", result.isFailure)
 
             val diagnostics = decodeDiagnostics(result)
             assertEquals("Expected one error result after severity filtering", 1, diagnostics.problemCount)
@@ -358,7 +630,7 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
             put("severity", "errors")
         })
 
-        assertFalse("Build diagnostics should succeed: ${renderResult(result)}", result.isError)
+        assertFalse("Build diagnostics should succeed: ${renderResult(result)}", result.isFailure)
 
         val diagnostics = decodeDiagnostics(result)
         assertEquals("Expected only error diagnostics", 1, diagnostics.buildErrors?.size)
@@ -385,7 +657,7 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
             put("includeBuildErrors", true)
         })
 
-        assertFalse("Build diagnostics should succeed: ${renderResult(result)}", result.isError)
+        assertFalse("Build diagnostics should succeed: ${renderResult(result)}", result.isFailure)
 
         val diagnostics = decodeDiagnostics(result)
         assertEquals("Expected one recorded build diagnostic", 1, diagnostics.buildErrors?.size)
@@ -421,7 +693,7 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
             put("includeBuildErrors", true)
         })
 
-        assertFalse("Build diagnostics should succeed: ${renderResult(result)}", result.isError)
+        assertFalse("Build diagnostics should succeed: ${renderResult(result)}", result.isFailure)
 
         val diagnostics = decodeDiagnostics(result)
         assertEquals("Expected duplicated compiler/build event diagnostics to collapse to one entry", 1, diagnostics.buildErrors?.size)
@@ -506,15 +778,15 @@ class GetDiagnosticsToolBehaviorTest : BasePlatformTestCase() {
     private fun Class<*>.getDeclaredFieldOrNull(name: String): java.lang.reflect.Field? =
         runCatching { getDeclaredField(name) }.getOrNull()
 
-    private fun decodeDiagnostics(result: ToolCallResult): DiagnosticsResult {
-        val content = result.content.first() as ContentBlock.Text
+    private fun decodeDiagnostics(result: CallToolResult): DiagnosticsResult {
+        val content = result.content.first() as TextContent
         return json.decodeFromString(content.text)
     }
 
-    private fun renderResult(result: ToolCallResult): String =
+    private fun renderResult(result: CallToolResult): String =
         result.content.joinToString(separator = " | ") { block ->
             when (block) {
-                is ContentBlock.Text -> block.text
+                is TextContent -> block.text
                 else -> block.toString()
             }
         }

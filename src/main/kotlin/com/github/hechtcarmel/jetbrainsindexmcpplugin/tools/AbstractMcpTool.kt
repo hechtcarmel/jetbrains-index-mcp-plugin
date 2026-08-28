@@ -6,10 +6,12 @@ import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.toArgumentFailur
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.exceptions.IndexNotReadyException
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.BuiltInSearchScope
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.LanguageHandlerRegistry
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.PathGlobMatcher
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.PaginationService
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.ProjectResolver
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ContentBlock
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.models.ToolCallResult
+import io.modelcontextprotocol.kotlin.sdk.types.ImageContent
+import io.modelcontextprotocol.kotlin.sdk.types.TextContent
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.lifecycle.ProjectModeService
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.settings.McpSettings
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.ClassResolver
@@ -42,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -75,7 +78,7 @@ import kotlinx.serialization.json.put
  *     override val description = "My tool description"
  *     override val inputSchema = buildJsonObject { /* schema */ }
  *
- *     override suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult {
+ *     override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
  *         requireSmartMode(project)  // If index access is needed
  *         return readAction {
  *             // PSI operations here
@@ -229,9 +232,9 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
      *
      * @param project The IntelliJ project context
      * @param arguments The tool arguments as a JSON object
-     * @return A [ToolCallResult] containing the operation result or error
+     * @return A [CallToolResult] containing the operation result or error
      */
-    final override suspend fun execute(project: Project, arguments: JsonObject): ToolCallResult {
+    final override suspend fun execute(project: Project, arguments: JsonObject): CallToolResult {
         val modeService = ProjectModeService.getInstance()
         if (participatesInLifecycle && McpSettings.getInstance().lifecycleEnabled) {
             if (!modeService.isManaged(project)) {
@@ -242,7 +245,7 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
         }
 
         val settings = McpSettings.getInstance()
-        if (requiresPsiSync && settings.syncExternalChanges) {
+        if (needsPsiSync(arguments) && settings.syncExternalChanges) {
             ensurePsiUpToDate(project)
         }
         return try {
@@ -272,15 +275,25 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
     }
 
     /**
+     * Per-call refinement of [requiresPsiSync]. Long-poll attach calls (`runId`/`buildId`) touch
+     * no PSI until final collection, so they skip the VFS refresh + commit that a fresh call
+     * pays when "Sync external file changes" is enabled — a poll every ~45s on a large repo
+     * would otherwise spend seconds per poll on refreshes that cannot change the outcome.
+     *
+     * Internal rather than protected so tests can pin the per-call decision directly.
+     */
+    internal open fun needsPsiSync(arguments: JsonObject): Boolean = requiresPsiSync
+
+    /**
      * Implement this method with the tool's specific execution logic.
      *
      * PSI synchronization is handled automatically by [execute] before this is called.
      *
      * @param project The IntelliJ project context
      * @param arguments The tool arguments as a JSON object matching [inputSchema]
-     * @return A [ToolCallResult] containing the operation result or error
+     * @return A [CallToolResult] containing the operation result or error
      */
-    protected abstract suspend fun doExecute(project: Project, arguments: JsonObject): ToolCallResult
+    protected abstract suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult
 
     /**
      * Throws [IndexNotReadyException] if the IDE is in dumb mode (indexing).
@@ -435,6 +448,14 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
         return null
     }
 
+    /** Returns a "read-only" error when [file] is not writable, or `null` if the file is writable. */
+    protected fun ensureWritable(file: VirtualFile): CallToolResult? {
+        if (!file.isWritable) {
+            return createErrorResult("File is read-only and cannot be modified: ${file.path}")
+        }
+        return null
+    }
+
     /**
      * Gets the PSI file for a given path.
      *
@@ -570,6 +591,59 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
     }
 
     /**
+     * Parses the optional `paths` argument — an array of project-relative globs where a
+     * leading `!` excludes — into a [PathGlobMatcher]. Returns success(`null`) when the
+     * argument is absent, so tools keep today's behaviour exactly.
+     *
+     * Every include glob's literal directory prefix (the wildcard-free leading part) must
+     * resolve inside the project **and** be addressable under the name the caller wrote;
+     * otherwise the call fails with the offending globs listed, so a typo'd path errors
+     * loudly instead of looking like "no matches" (issue #328).
+     *
+     * Existing is not sufficient, because [resolveFile] searches module content roots while
+     * matching relativizes against the project base path first (both mirror
+     * [ProjectUtils.getRelativePath], which produces the paths the tools return). In a
+     * `/repo` project owning a `/repo/moduleA` content root, a glob rooted at `src/main`
+     * resolves via that content root, yet every file under it is named
+     * `moduleA/src/main/...` for matching — so the glob would validate and then match
+     * nothing. Comparing the resolved directory's relative path against the prefix catches
+     * that and names the path that does work.
+     *
+     * Exclude globs are not existence-checked: defensively excluding a directory that does
+     * not exist (e.g. `!build`) is legitimate and harmless.
+     */
+    protected fun resolvePathGlobMatcher(project: Project, arguments: JsonObject): Result<PathGlobMatcher?> {
+        val pathsArg = arguments[ParamNames.PATHS] ?: return Result.success(null)
+        if (pathsArg == JsonNull) return Result.success(null)
+        if (pathsArg !is JsonArray) {
+            return "'${ParamNames.PATHS}' must be an array of glob strings.".toArgumentFailure()
+        }
+        val entries = pathsArg.map { entry ->
+            (entry as? JsonPrimitive)?.contentOrNull
+                ?: return "'${ParamNames.PATHS}' must be an array of glob strings.".toArgumentFailure()
+        }
+        val matcher = PathGlobMatcher.parse(entries).getOrElse { return Result.failure(it) }
+        val unresolved = matcher.includes.mapNotNull { glob ->
+            if (glob.literalPrefix.isEmpty()) return@mapNotNull null
+            val dir = resolveFile(project, glob.literalPrefix)
+                ?: return@mapNotNull "'${glob.original}' ('${glob.literalPrefix}' does not exist in the project)"
+            val addressableAs = ProjectUtils.getRelativePath(project, dir)
+            if (addressableAs == glob.literalPrefix) null
+            else "'${glob.original}' ('${glob.literalPrefix}' resolves to '$addressableAs' in this project — " +
+                "globs match that name, so write the glob against it)"
+        }
+        if (unresolved.isNotEmpty()) {
+            return unresolved.joinToString(
+                prefix = "Unresolvable 'paths' glob(s): ",
+                separator = "; ",
+                postfix = ". Globs are project-relative with '/' separators; '*' matches within a path segment, " +
+                    "'**' crosses directories, and a leading '!' excludes."
+            ).toArgumentFailure()
+        }
+        return Result.success(matcher)
+    }
+
+    /**
      * Extracts the raw scope value from arguments for error reporting.
      * Returns empty string if scope is missing/null, the string content if primitive, or toString() for complex types.
      */
@@ -583,7 +657,7 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
      * Creates a structured invalid-scope error response.
      * Includes the provided value and list of supported scope values.
      */
-    protected fun createInvalidScopeError(provided: String): ToolCallResult =
+    protected fun createInvalidScopeError(provided: String): CallToolResult =
         createStructuredErrorResult(buildJsonObject {
             put("error", JsonPrimitive("invalid_scope"))
             put("parameter", JsonPrimitive(ParamNames.SCOPE))
@@ -717,7 +791,7 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
     /**
      * Gets a page from the pagination cache.
      * Extracts project basePath and PSI mod count, delegates to PaginationService.
-     * Returns GetPageResult — caller maps Success/Error into tool-specific ToolCallResult.
+     * Returns GetPageResult — caller maps Success/Error into tool-specific CallToolResult.
      *
      * @param pageSize Explicit pageSize from request, or null to use the cursor-embedded value.
      */
@@ -739,7 +813,7 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
     protected inline fun <reified T, reified R> buildPaginatedResult(
         result: PaginationService.GetPageResult,
         builder: (items: List<T>, page: PaginationService.PaginationPage) -> R
-    ): ToolCallResult {
+    ): CallToolResult {
         return when (result) {
             is PaginationService.GetPageResult.Error -> createErrorResult(result.message)
             is PaginationService.GetPageResult.Success -> {
@@ -784,11 +858,11 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
      * Creates a successful result with a text message.
      *
      * @param text The success message
-     * @return A [ToolCallResult] with `isError = false`
+     * @return A [CallToolResult] with `isError = false`
      */
-    protected fun createSuccessResult(text: String): ToolCallResult {
-        return ToolCallResult(
-            content = listOf(ContentBlock.Text(text = text)),
+    protected fun createSuccessResult(text: String): CallToolResult {
+        return CallToolResult(
+            content = listOf(TextContent(text = text)),
             isError = false
         )
     }
@@ -797,11 +871,13 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
      * Creates an error result with a message.
      *
      * @param message The error message
-     * @return A [ToolCallResult] with `isError = true`
+     * @return A [CallToolResult] with `isError = true`
      */
-    protected fun createErrorResult(message: String): ToolCallResult {
-        return ToolCallResult(
-            content = listOf(ContentBlock.Text(text = message)),
+    protected fun createErrorResult(message: String, vararg hintTools: String): CallToolResult {
+        val text = message.takeIf { hintTools.isEmpty() }
+            ?: "${message.removeSuffix(".")}. Run ${hintTools.joinToString()} for more details."
+        return CallToolResult(
+            content = listOf(TextContent(text = text)),
             isError = true
         )
     }
@@ -812,11 +888,11 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
      * The payload is emitted using the configured response format.
      * If formatting fails, returns a plain-text formatting error instead.
      */
-    protected fun createStructuredErrorResult(data: JsonElement): ToolCallResult {
+    protected fun createStructuredErrorResult(data: JsonElement): CallToolResult {
         return try {
             val jsonText = json.encodeToString(JsonElement.serializer(), data)
-            ToolCallResult(
-                content = listOf(ContentBlock.Text(text = formatStructuredPayload(jsonText))),
+            CallToolResult(
+                content = listOf(TextContent(text = formatStructuredPayload(jsonText))),
                 isError = true
             )
         } catch (e: Exception) {
@@ -828,13 +904,13 @@ withContext(Dispatchers.EDT + ModalityState.nonModal().asContextElement()) { act
      * Creates a successful result with JSON-serialized data.
      *
      * @param data The data to serialize (must be @Serializable)
-     * @return A [ToolCallResult] with JSON content and `isError = false`
+     * @return A [CallToolResult] with JSON content and `isError = false`
      */
-    protected inline fun <reified T> createJsonResult(data: T): ToolCallResult {
+    protected inline fun <reified T> createJsonResult(data: T): CallToolResult {
         return try {
             val jsonText = json.encodeToString(data)
-            ToolCallResult(
-                content = listOf(ContentBlock.Text(text = formatStructuredPayload(jsonText))),
+            CallToolResult(
+                content = listOf(TextContent(text = formatStructuredPayload(jsonText))),
                 isError = false
             )
         } catch (e: Exception) {
