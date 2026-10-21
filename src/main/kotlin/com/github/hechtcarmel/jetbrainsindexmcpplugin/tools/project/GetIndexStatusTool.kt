@@ -1,6 +1,7 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project
 
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.EdtHeartbeatService
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.IndexStatusResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
@@ -33,11 +34,15 @@ class GetIndexStatusTool : AbstractMcpTool() {
     override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val dumbService = DumbService.getInstance(project)
         val isDumb = dumbService.isDumb
+        val heartbeat = EdtHeartbeatService.getInstance()
+        val agoMs = heartbeat.msSinceLastHeartbeat()
 
         return createJsonResult(IndexStatusResult(
             isDumbMode = isDumb,
             isIndexing = isDumb,
-            indexingProgress = null
+            indexingProgress = null,
+            edtResponsive = agoMs < EdtHeartbeatService.UNRESPONSIVE_THRESHOLD_MS,
+            edtLastHeartbeatAgoMs = agoMs
         ))
     }
 }

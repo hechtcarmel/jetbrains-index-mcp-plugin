@@ -46,6 +46,9 @@ class EdtHeartbeatService : Disposable {
         return if (elapsedMs >= UNRESPONSIVE_THRESHOLD_MS) elapsedMs else null
     }
 
+    fun msSinceLastHeartbeat(): Long =
+        (System.nanoTime() - lastHeartbeatNs) / 1_000_000
+
     @TestOnly
     fun setLastHeartbeat(offsetMs: Long) {
         lastHeartbeatNs = System.nanoTime() - offsetMs * 1_000_000
