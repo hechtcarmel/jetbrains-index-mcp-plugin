@@ -213,6 +213,8 @@
   totalCount: number
 
 ## IndexStatusResult
+  edtLastHeartbeatAgoMs: number? (optional)
+  edtResponsive: boolean? (optional)
   indexingProgress: number?
   isDumbMode: boolean
   isIndexing: boolean

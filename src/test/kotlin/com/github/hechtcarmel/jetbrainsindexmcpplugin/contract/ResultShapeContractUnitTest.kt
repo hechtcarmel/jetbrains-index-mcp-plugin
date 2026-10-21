@@ -787,7 +787,7 @@ class ResultShapeContractUnitTest : TestCase() {
             ),
             struct(
                 IndexStatusResult.serializer(),
-                IndexStatusResult(isDumbMode = true, isIndexing = true, indexingProgress = 0.42)
+                IndexStatusResult(isDumbMode = true, isIndexing = true, indexingProgress = 0.42, edtResponsive = true, edtLastHeartbeatAgoMs = 100)
             ),
             struct(
                 SyncFilesResult.serializer(),
