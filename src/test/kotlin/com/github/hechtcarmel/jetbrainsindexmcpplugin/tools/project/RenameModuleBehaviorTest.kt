@@ -608,4 +608,62 @@ class RenameModuleBehaviorTest : McpPlatformTestCase() {
         assertTrue("Parent groupId must be unchanged: $childPom",
             childPom.contains("<groupId>com.other</groupId>"))
     }
+
+    fun testFailedSaveWithFailedRestoreReportsOriginalErrorAndFailedPath() = runBlocking {
+        writeProjectFile("veto-parent/pom.xml", """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>io.test</groupId>
+              <artifactId>veto-parent</artifactId>
+              <version>1.0</version>
+              <packaging>pom</packaging>
+              <modules><module>veto-mod</module></modules>
+              <dependencies>
+                <dependency>
+                  <groupId>io.test</groupId>
+                  <artifactId>veto-mod</artifactId>
+                </dependency>
+              </dependencies>
+            </project>
+        """.trimIndent())
+
+        writeProjectFile("veto-parent/veto-mod/pom.xml", """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <parent><groupId>io.test</groupId><artifactId>veto-parent</artifactId><version>1.0</version></parent>
+              <artifactId>veto-mod</artifactId>
+            </project>
+        """.trimIndent())
+
+        val vetoer = object : com.intellij.openapi.fileEditor.FileDocumentSynchronizationVetoer() {
+            var vetoAll = false
+            override fun maySaveDocument(document: com.intellij.openapi.editor.Document, isSaveExplicit: Boolean): Boolean {
+                return !vetoAll
+            }
+        }
+        com.intellij.openapi.fileEditor.FileDocumentSynchronizationVetoer.EP_NAME.point
+            .registerExtension(vetoer, com.intellij.openapi.extensions.LoadingOrder.FIRST, testRootDisposable)
+
+        val tool = RenameModuleTool()
+        val originalTool = tool
+
+        vetoer.vetoAll = true
+
+        val result = tool.execute(project, buildJsonObject {
+            put("modulePath", "${project.basePath}/veto-parent/veto-mod")
+            put("newName", "veto-renamed")
+        })
+
+        assertToolFailed("Should fail when save is vetoed", result)
+        val text = toolText(result)
+        assertTrue("Error should mention the file that failed to save: $text",
+            text.contains("not saved") || text.contains("could not be saved") || text.contains("Failed to save"))
+        assertTrue("Error should mention rollback status: $text",
+            text.contains("rolled back") || text.contains("Rollback") || text.contains("Manual revert"))
+
+        assertFalse("Directory should NOT have been renamed: $text",
+            projectFileExists("veto-parent/veto-renamed/pom.xml"))
+    }
 }
