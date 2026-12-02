@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [5.20.10] - 2026-12-02
+
 ### Added
 
 - **`ide_rename_module` — atomic Maven module rename** ([#448](https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/issues/448)) — renames directory, updates artifactId, `<module>` entries, `<dependency>` and `<plugin>` references across all project pom.xml files. Rollback reports which files were restored on failure with full paths. Parent-block updates match both groupId and artifactId. (disabled by default)
@@ -1431,7 +1433,8 @@
 - **Runtime**: JVM 21
 - **Transport**: HTTP+SSE with JSON-RPC 2.0
 
-[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.9...HEAD
+[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.10...HEAD
+[5.20.10]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.9...5.20.10
 [5.20.9]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.8...5.20.9
 [5.20.8]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.7...5.20.8
 [5.20.7]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.6...5.20.7
