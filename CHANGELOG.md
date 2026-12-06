@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Path-scoped `ide_sync_files` checks loaded content against disk** ([#487](https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/issues/487)) — explicitly requested regular files with cached documents now report an error if document/PSI text remains stale after refresh, including writes that preserve timestamps. Unsaved documents are refused before refresh without discarding IDE text or writing disk. Directory/full-project synchronization is unchanged; this does not prevent native IDE saves or wait for indexing.
+
 ## [5.20.10] - 2026-12-02
 
 ### Added
