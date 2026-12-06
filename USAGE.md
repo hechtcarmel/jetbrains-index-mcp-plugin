@@ -1106,6 +1106,18 @@ Checks if the IDE is in dumb mode (indexing) or smart mode.
 
 Force the IDE to synchronize its virtual file system and PSI cache with external file changes.
 
+For explicitly requested regular files with already-loaded documents, sync also compares loaded
+document/PSI text with actual disk text after refresh. Writes preserving timestamps can escape
+VFS change detection; if a loaded view is still stale, the call reports an error naming the path
+instead of claiming synchronization succeeded. Unsaved documents are refused before refresh,
+including local-only typing: this reports unsaved state, not proof of an external conflict.
+Preserve both versions and reconcile them explicitly before editing or saving. This check never
+saves or forcibly reloads a document, does not prevent later native IDE saves, and does not wait
+for project indexing. It only reads named regular files with cached documents, not descendants
+of directory targets; directory/full-project synchronization keeps its existing behavior.
+Loaded text above 8 Mi characters is reported as unverified. Disk text comparisons run on the
+background I/O dispatcher, outside IDE read/write locks.
+
 **Use when:**
 - Files were created, modified, or deleted outside the IDE (e.g., by coding agents)
 - Other IDE tools report stale results or miss references in recently changed files

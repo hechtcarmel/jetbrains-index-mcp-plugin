@@ -6,12 +6,16 @@ import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.SyncFilesResu
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.ProjectUtils
 import com.intellij.openapi.progress.ProgressManager
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.psi.PsiDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -84,6 +88,7 @@ class SyncFilesTool : AbstractMcpTool() {
         val refreshedRoots: List<String>
         val deletedPaths: List<String>
         val syncedAll: Boolean
+        var explicitTargets: List<SyncTarget> = emptyList()
 
         if (requestedPaths != null && requestedPaths.isNotEmpty()) {
             // Validate and resolve the complete batch before touching the VFS. A bad path must not
@@ -113,6 +118,9 @@ class SyncFilesTool : AbstractMcpTool() {
                     "Invalid sync paths:\n" + validationErrors.joinToString("\n") { "- $it" }
                 )
             }
+            explicitTargets = targets
+            val dirtyProblems = inspectLoadedFiles(project, targets, checkContent = false)
+            if (dirtyProblems.isNotEmpty()) return synchronizationError(dirtyProblems, targets.map { it.displayPath }, refreshed = false)
             val discoveryRoots = mutableListOf<RefreshRoot>()
             val shallowRefreshedPaths = mutableSetOf<Path>()
             val refreshTargets = minimalRefreshRoots(knownRoots.map { (target, knownRoot) ->
@@ -163,6 +171,9 @@ class SyncFilesTool : AbstractMcpTool() {
 
         commitDocuments(project)
 
+        val contentProblems = inspectLoadedFiles(project, explicitTargets, checkContent = true)
+        if (contentProblems.isNotEmpty()) return synchronizationError(contentProblems, syncedPaths, refreshed = true)
+
         val message = when {
             syncedAll -> "Synchronized entire project."
             deletedPaths.isNotEmpty() ->
@@ -178,6 +189,65 @@ class SyncFilesTool : AbstractMcpTool() {
             deletedPaths = deletedPaths
         ))
     }
+
+    private fun synchronizationError(problems: List<String>, paths: List<String>, refreshed: Boolean): CallToolResult = createErrorResult(
+        (if (refreshed) "Refresh was attempted for requested paths: ${paths.joinToString()}. Some paths may already be current; the batch is not verified.\n"
+         else "No requested paths were refreshed: an unsaved-document preflight refused the batch.\n") +
+        "Could not safely verify synchronization of requested files:\n" + problems.joinToString("\n") { "- $it" } +
+            "\nPreserve both IDE and disk versions and reconcile them explicitly before editing or saving. " +
+            "A refresh may miss writes preserving timestamps; repeating sync alone may not resolve this. " +
+            "This check does not save/reload documents, prevent later IDE saves, or establish index readiness."
+    )
+
+    private suspend fun inspectLoadedFiles(project: Project, targets: List<SyncTarget>, checkContent: Boolean): List<String> {
+        val problems = mutableListOf<String>()
+        for (target in targets.distinctBy { it.diskRefreshPath }) {
+            ProgressManager.checkCanceled()
+            val path = target.diskRefreshPath
+            // Deleted targets name their parent refresh directory; never scan that directory.
+            if (!target.existed || !Files.isRegularFile(path)) continue
+            val snapshot = suspendingReadAction {
+                val file = LocalFileSystem.getInstance().findFileByPath(path.toString()) ?: return@suspendingReadAction null
+                val manager = FileDocumentManager.getInstance()
+                val document = manager.getCachedDocument(file) ?: return@suspendingReadAction null
+                when {
+                    manager.isDocumentUnsaved(document) -> LoadedSyncText(problem = "unsaved IDE document; its text was preserved")
+                    !checkContent -> null
+                    document.textLength > 8 * 1024 * 1024 -> LoadedSyncText(problem = "loaded text exceeds the 8 Mi-character verification limit; content could not be verified")
+                    manager.isPartialPreviewOfALargeFile(document) -> LoadedSyncText(problem = "only a partial document is loaded; content could not be verified")
+                    else -> LoadedSyncText(
+                        charset = file.charset,
+                        texts = listOfNotNull(document.immutableCharSequence, PsiDocumentManager.getInstance(project).getCachedPsiFile(document)?.text)
+                    )
+                }
+            } ?: continue
+            if (snapshot.problem != null) {
+                problems += "'${target.displayPath}': ${snapshot.problem}."
+                continue
+            }
+            withContext(Dispatchers.IO) {
+                try {
+                    // Recheck containment before bypassing the VFS to read this explicit file.
+                    if (!path.toRealPath().startsWith(target.root.realPath)) {
+                        problems += "'${target.displayPath}': path no longer resolves inside its project/content root."
+                    } else if (!SyncFileContent.matches(path, requireNotNull(snapshot.charset), snapshot.texts)) {
+                        problems += "'${target.displayPath}': loaded document/PSI still differs from disk after refresh."
+                    }
+                } catch (e: IOException) {
+                    problems += "'${target.displayPath}': disk content could not be verified (${e.javaClass.simpleName})."
+                } catch (e: SecurityException) {
+                    problems += "'${target.displayPath}': disk content is not accessible for verification."
+                }
+            }
+        }
+        return problems
+    }
+
+    private data class LoadedSyncText(
+        val problem: String? = null,
+        val charset: java.nio.charset.Charset? = null,
+        val texts: List<CharSequence> = emptyList()
+    )
 
     private fun allowedRoots(project: Project): List<SyncRoot> =
         (listOfNotNull(project.basePath) + ProjectUtils.getModuleContentRoots(project))
