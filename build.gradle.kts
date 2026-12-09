@@ -16,6 +16,7 @@ plugins {
 group = providers.gradleProperty("pluginGroup").get()
 version = providers.gradleProperty("pluginVersion").get()
 
+val mavenPluginTests = providers.gradleProperty("mavenPluginTests").map(String::toBoolean).orElse(false)
 val kotlinPluginTests = providers.gradleProperty("kotlinPluginTests").map(String::toBoolean).orElse(false)
 
 // Set the JVM language level used to build the project.
@@ -65,7 +66,12 @@ fun ExternalModuleDependency.excludePlatformProvided() {
 }
 
 // Configure project's dependencies
+// The Maven adapter is optional at runtime. Keep Maven out of the default
+// headless suite so unrelated Maven-only tools do not alter its discovery contract.
+val mavenCompilerApi = files(provider { intellijPlatform.platformPath.resolve("plugins/maven/lib/maven.jar") })
+
 dependencies {
+    compileOnly(mavenCompilerApi)
     // MCP protocol: JSON-RPC envelope, initialize/version negotiation, tools/list, tools/call,
     // Streamable HTTP + legacy SSE transports, DNS-rebinding protection.
     implementation(libs.mcp.kotlin.sdk.server) { excludePlatformProvided() }
@@ -128,9 +134,18 @@ dependencies {
         // list is empty and the tool can only ever return "No test frameworks are registered" —
         // i.e. the tool is untestable. Test-scoped so production dependencies are unchanged.
         testBundledPlugin("JUnit")
+        if (mavenPluginTests.get()) {
+            testBundledPlugins("com.intellij.properties", "org.jetbrains.idea.maven")
+        }
         if (kotlinPluginTests.get()) {
             testBundledPlugin("org.jetbrains.kotlin")
         }
+    }
+}
+
+if (mavenPluginTests.get()) {
+    kotlin.sourceSets.named("test") {
+        kotlin.srcDir("src/mavenPluginTest/kotlin")
     }
 }
 

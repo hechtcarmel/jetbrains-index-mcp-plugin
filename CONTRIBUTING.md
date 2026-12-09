@@ -427,13 +427,16 @@ When a tool needs to know whether a project uses Maven or Gradle, check whether 
 build system is **actually linked in IntelliJ** — not just whether a build file exists on disk.
 
 ```kotlin
-// Correct: checks IntelliJ's project model
+// Gradle: check IntelliJ's external-system project data
 val linked = ProjectDataManager.getInstance().getExternalProjectsData(project, systemId)
 val isLinked = linked.isNotEmpty()
 
 // Wrong: only checks filesystem
 val hasPom = File(project.basePath ?: "", "pom.xml").exists()
 ```
+
+For Maven, check the selected project’s managed POMs through the optional Maven plugin.
+The generic external-system refresh used by Gradle cannot dispatch Maven imports.
 
 If a build file exists but the project is not linked, tell the user how to link it rather
 than claiming success.

@@ -1,3 +1,6 @@
 <idea-plugin>
-    <!-- Maven-specific extensions can be added here if needed in the future -->
+    <extensions defaultExtensionNs="com.intellij">
+        <projectService serviceInterface="com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.MavenReloadSupport"
+                        serviceImplementation="com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.MavenReloadSupportImpl"/>
+    </extensions>
 </idea-plugin>
