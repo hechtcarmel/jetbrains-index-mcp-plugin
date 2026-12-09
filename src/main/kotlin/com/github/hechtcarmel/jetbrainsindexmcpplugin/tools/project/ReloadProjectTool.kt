@@ -18,6 +18,9 @@ class ReloadProjectTool internal constructor(
     },
     private val refresh: (Project, ProjectSystemId) -> Unit = { project, systemId ->
         ExternalSystemUtil.refreshProjects(ImportSpecBuilder(project, systemId))
+    },
+    private val reloadMaven: (Project) -> MavenReloadStatus = { project ->
+        project.getService(MavenReloadSupport::class.java)?.schedule() ?: MavenReloadStatus.UNAVAILABLE
     }
 ) : AbstractMcpTool() {
 
@@ -53,52 +56,48 @@ class ReloadProjectTool internal constructor(
 
     override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val lines = mutableListOf<String>()
-        var anyScheduled = false
-
-        for ((label, systemId, buildFiles) in BUILD_SYSTEMS) {
-            val linked = linkedCount(project, systemId)
-            if (linked > 0) {
-                edtAction { refresh(project, systemId) }
-                lines.add("$label: reload scheduled ($linked linked project(s))")
-                anyScheduled = true
-            } else {
-                // Check disk to give a more helpful skip reason
-                val hasBuildFile = buildFiles.any {
-                    File((project.basePath ?: ""), it).exists()
+        val maven = edtAction { reloadMaven(project) }
+        when (maven) {
+            MavenReloadStatus.SCHEDULED -> lines.add("Maven: reload scheduled")
+            MavenReloadStatus.UNTRUSTED -> lines.add("Maven: skipped — project is not trusted in IntelliJ.")
+            MavenReloadStatus.NO_LINKED_MODEL, MavenReloadStatus.UNAVAILABLE -> {
+                if (hasRootFile(project, "pom.xml")) {
+                    lines.add(if (maven == MavenReloadStatus.UNAVAILABLE) {
+                        "Maven: skipped — Maven support is unavailable in this IDE."
+                    } else {
+                        "Maven: skipped — no linked Maven model is loaded. " +
+                            "If an import is running, retry after it finishes. Otherwise use ide_link_build_system."
+                    })
                 }
-                if (hasBuildFile) {
-                    lines.add(
-                        "$label: skipped — build file found on disk but project is not linked in IntelliJ. " +
-                        "Use ide_link_build_system to link it, or use ide_open_project with autoLink: true."
-                    )
-                }
-                // if no build file and not linked, simply don't mention it
             }
         }
 
-        return if (!anyScheduled && lines.isEmpty()) {
-            createErrorResult(
-                "No Maven or Gradle build system found or linked in '${project.name}'. " +
-                "Neither pom.xml/build.gradle.kts exists in the project root, " +
-                "nor is any external build system linked in IntelliJ."
+        val mavenSkipped = maven != MavenReloadStatus.SCHEDULED && lines.isNotEmpty()
+        val linked = linkedCount(project, GRADLE)
+        if (linked > 0) {
+            edtAction { refresh(project, GRADLE) }
+            lines.add("Gradle: reload scheduled ($linked linked project(s))")
+        } else if (GRADLE_FILES.any { hasRootFile(project, it) }) {
+            lines.add(
+                "Gradle: skipped — build file found on disk but project is not linked in IntelliJ. " +
+                    "Use ide_link_build_system to link it, or use ide_open_project with autoLink: true."
             )
+        }
+
+        return if (lines.isEmpty()) {
+            createErrorResult("No linked Maven model or Gradle build was found in '${project.name}'.")
+        } else if (linked == 0 && mavenSkipped) {
+            createErrorResult(lines.joinToString("\n"))
         } else {
             createSuccessResult(lines.joinToString("\n"))
         }
     }
 
-    private data class BuildSystemSpec(
-        val label: String,
-        val systemId: ProjectSystemId,
-        val buildFiles: List<String>
-    )
+    private fun hasRootFile(project: Project, name: String): Boolean =
+        project.basePath?.let { File(it, name).isFile } == true
 
     private companion object {
-        val BUILD_SYSTEMS = listOf(
-            BuildSystemSpec("Maven",  ProjectSystemId("MAVEN"),  listOf("pom.xml")),
-            BuildSystemSpec("Gradle", ProjectSystemId("GRADLE"), listOf(
-                "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"
-            )),
-        )
+        val GRADLE = ProjectSystemId("GRADLE")
+        val GRADLE_FILES = listOf("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
     }
 }
