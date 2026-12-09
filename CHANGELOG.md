@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [5.20.12] - 2026-12-09
+
 ### Fixed
 
 - `ide_reload_project` now schedules Maven reload through the selected project's Maven importer. It reports when no linked model is loaded or Maven support is unavailable. ([#491](https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/issues/491))
@@ -1443,7 +1445,8 @@
 - **Runtime**: JVM 21
 - **Transport**: HTTP+SSE with JSON-RPC 2.0
 
-[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.11...HEAD
+[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.12...HEAD
+[5.20.12]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.11...5.20.12
 [5.20.11]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.10...5.20.11
 [5.20.10]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.9...5.20.10
 [5.20.9]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.8...5.20.9
