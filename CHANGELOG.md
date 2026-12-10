@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [5.20.13] - 2026-12-10
+
 ### Fixed
 
 - Lifecycle dormancy keeps native Git Log editor tabs open so closing and reopening them does not reset the log view. ([#495](https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/issues/495))
@@ -1444,7 +1446,8 @@
 - **Runtime**: JVM 21
 - **Transport**: HTTP+SSE with JSON-RPC 2.0
 
-[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.11...HEAD
+[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.13...HEAD
+[5.20.13]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.11...5.20.13
 [5.20.11]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.10...5.20.11
 [5.20.10]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.9...5.20.10
 [5.20.9]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.8...5.20.9
