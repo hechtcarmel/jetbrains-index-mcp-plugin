@@ -377,10 +377,10 @@ for structured declarations, and `includeSymbolIds=true` when exact handles are 
 |------|-----------|---------|-----------|-----------------|
 | `active` | off | open | loaded | focus lost for N min → background |
 | `background` | on | open | loaded | N min idle → dormant |
-| `dormant` | on | closed (reopen on next focus) | freed | N min idle → closed |
+| `dormant` | on | native Git Log stays open; other tabs reopen on focus or release | freed | N min idle → closed |
 | `closed` | — | — | freed | next MCP call → background (auto-reopens) |
 
-"Idle" means no MCP tool call: every call on a managed project restarts its background → dormant countdown, and the countdown only runs while the project window is unfocused (an `active` project has no countdown). A `dormant` transition closes the editor tabs but remembers them — across IDE restarts too — and reopens them the moment the window regains focus (or the project is released); an MCP wake leaves them closed, since the agent does not need them.
+"Idle" means no MCP tool call: every call on a managed project restarts its background → dormant countdown, and the countdown only runs while the project window is unfocused (an `active` project has no countdown). Native Git Log editor tabs stay open to preserve the current log view. A `dormant` transition closes the other editor tabs but remembers them — across IDE restarts too — and reopens them the moment the window regains focus (or the project is released); an MCP wake leaves them closed, since the agent does not need them.
 
 Timing thresholds are configurable in Settings. Lifecycle management is opt-in (disabled by default); once "Enable lifecycle management" is turned on in Settings → Tools → Index MCP Server, projects enroll automatically on first MCP use and auto-reopen when an MCP tool targets a closed project — existing tools require no changes.
 
