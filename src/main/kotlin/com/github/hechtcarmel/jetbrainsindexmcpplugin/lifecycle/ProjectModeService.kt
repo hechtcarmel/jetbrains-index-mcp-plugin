@@ -454,16 +454,15 @@ class ProjectModeService : PersistentStateComponent<ProjectModeService.State>, D
         ApplicationManager.getApplication().invokeLater {
             if (project.isDisposed) return@invokeLater
             val fem = FileEditorManager.getInstance(project)
-            val open = fem.openFiles.toList()
-            if (open.isNotEmpty()) {
-                // Remember before closing: the IDE saves a workspace with no editors once they
-                // are gone, so this list is the only record of what the user had open.
-                rememberDormantEditors(path, open.map { it.url }, fem.selectedFiles.firstOrNull()?.url)
-                open.forEach { fem.closeFile(it) }
+            // Closing a native VCS Log tab deletes its per-tab filters. Resolving its URL cannot restore them.
+            val toClose = fem.openFiles.filterNot { it.fileSystem.protocol == VCS_LOG_PROTOCOL }
+            if (toClose.isNotEmpty()) {
+                rememberDormantEditors(path, toClose.map { it.url }, fem.selectedFiles.firstOrNull()?.url)
+                toClose.forEach { fem.closeFile(it) }
                 LifecycleEventLog.getInstance().log(
                     LifecycleEventLog.Entry(
                         project = project.name, path = path, event = "editors_closed", trigger = trigger,
-                        detail = "${open.size} editor tab(s) closed; they reopen when the project window regains focus"
+                        detail = "${toClose.size} editor tab(s) closed; they reopen when the project window regains focus"
                     )
                 )
             }
@@ -507,6 +506,12 @@ class ProjectModeService : PersistentStateComponent<ProjectModeService.State>, D
             for (url in ordered) {
                 val file = vfm.findFileByUrl(url)?.takeIf { it.isValid } ?: continue
                 if (fem.openFile(file, false).isNotEmpty()) reopened++
+            }
+            // Opening the ordinary files can change the active tab. Reselect a retained log only
+            // if it is still open. Search existing windows to reuse the original editor.
+            if (reopened > 0 && selected == null && remembered.selectedFileUrl != null) {
+                fem.openFiles.firstOrNull { it.fileSystem.protocol == VCS_LOG_PROTOCOL && it.url == remembered.selectedFileUrl }
+                    ?.let { fem.openFile(it, false, true) }
             }
             LifecycleEventLog.getInstance().log(
                 LifecycleEventLog.Entry(
@@ -735,6 +740,7 @@ class ProjectModeService : PersistentStateComponent<ProjectModeService.State>, D
     }
 
     companion object {
+        private const val VCS_LOG_PROTOCOL = "vcs-log"
         private val LOG = logger<ProjectModeService>()
         fun getInstance(): ProjectModeService = service()
     }

@@ -1,10 +1,20 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.lifecycle
 
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.settings.McpSettings
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.testutil.isFailure
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.lifecycle.ReleaseProjectTool
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project.GetIndexStatusTool
 import com.intellij.ide.PowerSaveMode
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileSystem
+import com.intellij.testFramework.LightVirtualFile
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.util.ui.UIUtil
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
 
 /**
  * Tests the ProjectModeService state machine using a real application context.
@@ -549,6 +559,69 @@ class ProjectModeServiceTest : BasePlatformTestCase() {
             setOf(first.url, second.url),
             service.rememberedEditorUrls(project.basePath!!).toSet()
         )
+    }
+
+    // A text-backed protocol stand-in exercises the lifecycle service with a real fixture editor manager.
+    private fun openLogProtocolTab(): VirtualFile {
+        val logFileSystem = mockk<VirtualFileSystem>(relaxed = true)
+        every { logFileSystem.protocol } returns "vcs-log"
+        val file = object : LightVirtualFile("Log.txt", "log") {
+            override fun getFileSystem(): VirtualFileSystem = logFileSystem
+        }
+        FileEditorManager.getInstance(project).openFile(file, true)
+        return file
+    }
+
+    fun testDormancyKeepsLogAndReturnsOrdinaryFileOnFocusAndRelease() = runBlocking {
+        val settings = McpSettings.getInstance()
+        val wasEnabled = settings.lifecycleEnabled
+        val file = openInEditor("Control.java", "class Control {}")
+        val log = openLogProtocolTab()
+        val fem = FileEditorManager.getInstance(project)
+        val args = buildJsonObject {}
+        try {
+            settings.lifecycleEnabled = false
+            assertFalse(GetIndexStatusTool().execute(project, args).isFailure)
+            assertFalse(service.isManaged(project))
+            assertEquals(setOf(file, log), openFilesNow())
+
+            settings.lifecycleEnabled = true
+            assertFalse(GetIndexStatusTool().execute(project, args).isFailure)
+            assertTrue(service.isManaged(project))
+            repeat(2) { cycle ->
+                goDormant()
+                assertEquals(listOf(file.url), service.rememberedEditorUrls(project.basePath!!))
+                assertEquals(listOf(log), fem.openFiles.toList())
+
+                assertFalse(GetIndexStatusTool().execute(project, args).isFailure)
+                UIUtil.dispatchAllInvocationEvents()
+                assertEquals(ProjectMode.BACKGROUND, service.getMode(project))
+                assertEquals(listOf(log), fem.openFiles.toList())
+
+                if (cycle == 0) service.onWindowFocusGained(project)
+                else assertFalse(ReleaseProjectTool().execute(project, args).isFailure)
+                UIUtil.dispatchAllInvocationEvents()
+                assertEquals(setOf(file, log), openFilesNow())
+                assertEquals(2, fem.openFiles.size)
+                assertSame(log, fem.selectedFiles.single())
+                assertTrue(service.rememberedEditorUrls(project.basePath!!).isEmpty())
+            }
+        } finally {
+            settings.lifecycleEnabled = wasEnabled
+            fem.closeFile(log)
+        }
+    }
+
+    fun testUserCanCloseTheRetainedLogWhileDormant() {
+        val file = openInEditor("Control.java", "class Control {}")
+        val log = openLogProtocolTab()
+        service.enroll(project)
+        goDormant()
+        assertEquals(setOf(log), openFilesNow())
+
+        FileEditorManager.getInstance(project).closeFile(log)
+        comeBack()
+        assertEquals(setOf(file), openFilesNow())
     }
 
     fun testReturningFocusReopensTheTabsDormantClosed() {
