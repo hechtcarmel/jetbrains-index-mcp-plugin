@@ -241,12 +241,16 @@ class RubyCallHierarchyHandler : BaseRubyHandler<CallHierarchyData>(), CallHiera
                     if (resolved != null) return resolved
                 } catch (_: NoSuchMethodException) {}
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            rethrowIfProcessCanceled(e)
+        }
 
         // Strategy 2: Try the call expression as a PsiReference directly
         try {
             return (callExpr as? PsiReference)?.resolve()
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            rethrowIfProcessCanceled(e)
+        }
 
         return null
     }

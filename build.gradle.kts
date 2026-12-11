@@ -253,6 +253,16 @@ tasks {
             }
             else -> throw GradleException("Unknown -Ptier value. Use: unit, platform, or all.")
         }
+
+        // Ruby platform tests require the closed-source Ruby plugin on the classpath.
+        // When localRubyPluginPath is not set, exclude them entirely so they report as
+        // "not loaded" rather than fake-passing via shouldRunTest() silent skips.
+        if (!providers.gradleProperty("localRubyPluginPath").isPresent) {
+            filter {
+                excludeTestsMatching("*ruby.Ruby*PlatformTest")
+                excludeTestsMatching("*ruby.RubySymbolReferenceHandlerTest")
+            }
+        }
     }
 
     // NOTE: publishPlugin intentionally does NOT depend on patchChangelog (upstream template

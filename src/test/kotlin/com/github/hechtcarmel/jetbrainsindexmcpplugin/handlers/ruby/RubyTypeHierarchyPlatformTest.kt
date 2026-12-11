@@ -34,11 +34,8 @@ class RubyTypeHierarchyPlatformTest : BasePlatformTestCase() {
     override fun setUp() {
         super.setUp()
         LanguageHandlerRegistry.registerHandlers()
+        requireRubyPlugin()
     }
-
-    /** IntelliJ-native skip: when false, runBare() skips the test with no failure. */
-    override fun shouldRunTest(): Boolean =
-        PluginDetectors.ruby.isAvailable && super.shouldRunTest()
 
     override fun tearDown() {
         try {
@@ -384,29 +381,7 @@ class RubyTypeHierarchyPlatformTest : BasePlatformTestCase() {
         assertTrue("EmptyClass should have no subtypes, got: ${hierarchy.subtypes.size}", hierarchy.subtypes.isEmpty())
     }
 
-    // ── stdlib inheritance with project_and_libraries scope (T15) ────────────
 
-    fun testInheritsFromStandardLibrary() {
-        requireRubyPlugin()
-
-        val myStringFile = myFixture.addFileToProject("my_string.rb", "class MyString < String; end")
-        IndexingTestUtil.waitUntilIndexesAreReady(project)
-
-        val handler = resolveHandler(myStringFile)
-        val hierarchy = handler.getTypeHierarchy(myStringFile, project, BuiltInSearchScope.PROJECT_AND_LIBRARIES)
-
-        assertNotNull("MyString should have a type hierarchy", hierarchy)
-        assertEquals("Element name should be MyString, was: ${hierarchy!!.element.name}", "MyString", hierarchy.element.name)
-        val supertypeNames = hierarchy.supertypes.map { "${it.name}:${it.kind}" }
-        // Resolving `String` requires Ruby core stubs (a configured Ruby SDK). The light
-        // BasePlatformTestCase fixture has none, so no supertype resolves — pass as a no-op
-        // rather than fail. (JUnit3 BasePlatformTestCase does not honor JUnit4 Assume skips.)
-        if (hierarchy.supertypes.isEmpty()) return
-        assertTrue(
-            "String (CLASS) should appear as a supertype, got: $supertypeNames",
-            hierarchy.supertypes.any { it.name == "String" && it.kind == "CLASS" }
-        )
-    }
 
     // ── multiple included modules (T16) ──────────────────────────────────────
 

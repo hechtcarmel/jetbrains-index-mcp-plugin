@@ -129,6 +129,9 @@ for detailed documentation and examples.</p>
     <!-- Optional Rust support (RustRover, IntelliJ Ultimate with Rust plugin, CLion) -->
     <depends optional="true" config-file="rust-features.xml">com.jetbrains.rust</depends>
 
+    <!-- Optional Ruby support (RubyMine, IntelliJ Ultimate with Ruby plugin) -->
+    <depends optional="true" config-file="ruby-features.xml">org.jetbrains.plugins.ruby</depends>
+
     <!-- Optional Markdown support (bundled Markdown plugin) -->
     <depends optional="true" config-file="markdown-features.xml">org.intellij.plugins.markdown</depends>
 

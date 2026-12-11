@@ -2,6 +2,7 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.ruby
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.LanguageHandler
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.ProjectUtils
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
@@ -14,6 +15,15 @@ import com.intellij.psi.search.SearchScope
  * Uses reflection to access Ruby PSI classes to avoid compile-time dependencies.
  */
 abstract class BaseRubyHandler<T> : LanguageHandler<T> {
+
+    /** Reflection may wrap IntelliJ cancellation in an InvocationTargetException. */
+    protected fun rethrowIfProcessCanceled(error: Throwable) {
+        var cause: Throwable? = error
+        while (cause != null) {
+            if (cause is ProcessCanceledException) throw cause
+            cause = cause.cause
+        }
+    }
 
     companion object {
         /**
@@ -702,7 +712,10 @@ abstract class BaseRubyHandler<T> : LanguageHandler<T> {
                         }
                     }
                 } else null
-            } catch (_: Exception) { null }
+            } catch (e: Exception) {
+                rethrowIfProcessCanceled(e)
+                null
+            }
             if (results != null && results.isNotEmpty()) return results
         }
 

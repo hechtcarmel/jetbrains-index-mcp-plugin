@@ -96,6 +96,7 @@ class RubyStructureHandler : BaseRubyHandler<List<StructureNode>>(), StructureHa
             LOG.debug("Found ${structure.size} top-level elements in Ruby file")
 
         } catch (e: Exception) {
+            rethrowIfProcessCanceled(e)
             LOG.warn("Failed to extract Ruby file structure: ${e.message}, ${e.javaClass.simpleName}")
         }
 
@@ -209,6 +210,7 @@ class RubyStructureHandler : BaseRubyHandler<List<StructureNode>>(), StructureHa
             val result = method.invoke(element) as? List<*>
             result?.filterIsInstance<PsiElement>()
         } catch (e: Exception) {
+            rethrowIfProcessCanceled(e)
             null
         }
     }

@@ -38,11 +38,8 @@ class RubySymbolReferenceHandlerTest : BasePlatformTestCase() {
     override fun setUp() {
         super.setUp()
         LanguageHandlerRegistry.registerHandlers()
+        requireRubyPlugin()
     }
-
-    /** IntelliJ-native skip: when false, runBare() skips the test with no failure. */
-    override fun shouldRunTest(): Boolean =
-        PluginDetectors.ruby.isAvailable && super.shouldRunTest()
 
     override fun tearDown() {
         try {
@@ -304,10 +301,8 @@ class RubySymbolReferenceHandlerTest : BasePlatformTestCase() {
     fun testResolveSymbolWithLeadingWhitespace() {
         requireRubyPlugin()
 
-        myFixture.addFileToProject("user.rb", "class User; end")
+        myFixture.addFileToProject("user.rb", "class User; def find_by_email; end; end")
         IndexingTestUtil.waitUntilIndexesAreReady(project)
-
-        val userFile = myFixture.addFileToProject("example.rb", "  User#find_by_email")
         val handler = resolveHandler()
         val result = handler.resolveSymbol(project, "  User#find_by_email")
 

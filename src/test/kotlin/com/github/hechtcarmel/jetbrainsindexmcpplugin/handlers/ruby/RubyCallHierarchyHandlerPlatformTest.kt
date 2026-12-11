@@ -27,11 +27,8 @@ class RubyCallHierarchyHandlerPlatformTest : BasePlatformTestCase() {
     override fun setUp() {
         super.setUp()
         LanguageHandlerRegistry.registerHandlers()
+        requireRubyPlugin()
     }
-
-    /** IntelliJ-native skip: when false, runBare() skips the test with no failure. */
-    override fun shouldRunTest(): Boolean =
-        PluginDetectors.ruby.isAvailable && super.shouldRunTest()
 
     override fun tearDown() {
         try {

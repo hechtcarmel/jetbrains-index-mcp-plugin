@@ -6,6 +6,7 @@ import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.TypeHierarchyData
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.TypeHierarchyHandler
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.PluginDetectors
 import com.intellij.openapi.vfs.VirtualFile
+import org.junit.Assume
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.search.GlobalSearchScope
@@ -133,11 +134,20 @@ class RubyBaseHandlerPlatformTest : BasePlatformTestCase() {
         virtualFile = myFixture.addFileToProject("unit_test.rb", RUBY_FIXTURE).virtualFile
         psiFile = myFixture.psiManager.findFile(virtualFile)!!
         IndexingTestUtil.waitUntilIndexesAreReady(myFixture.project)
+        requireRubyPlugin()
     }
 
-    /** IntelliJ-native skip: when false, runBare() skips the test with no failure. */
-    override fun shouldRunTest(): Boolean =
-        PluginDetectors.ruby.isAvailable && super.shouldRunTest()
+    /**
+     * Ruby platform tests require the closed-source Ruby plugin on the classpath.
+     * Gated here as defense-in-depth; the Gradle filter in build.gradle.kts excludes
+     * these test classes when localRubyPluginPath is not set.
+     */
+    private fun requireRubyPlugin() {
+        Assume.assumeTrue(
+            "Ruby plugin not available — set localRubyPluginPath or platformPlugins in gradle.properties",
+            PluginDetectors.ruby.isAvailable
+        )
+    }
 
     override fun tearDown() {
         try {

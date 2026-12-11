@@ -262,7 +262,10 @@ class RubySymbolReferenceHandler : BaseRubyHandler<PsiNamedElement>(), SymbolRef
                 if (isRMethod(child)) {
                     val childName = try {
                         child.javaClass.getMethod("getName").invoke(child) as? String
-                    } catch (_: Exception) { null }
+                    } catch (e: Exception) {
+                        rethrowIfProcessCanceled(e)
+                        null
+                    }
                     if (childName == methodName && child is PsiNamedElement) {
                         return Result.success(child)
                     }
@@ -280,13 +283,18 @@ class RubySymbolReferenceHandler : BaseRubyHandler<PsiNamedElement>(), SymbolRef
                     if (isRMethod(child)) {
                         val childName = try {
                             child.javaClass.getMethod("getName").invoke(child) as? String
-                        } catch (_: Exception) { null }
+                        } catch (e: Exception) {
+                            rethrowIfProcessCanceled(e)
+                            null
+                        }
                         if (childName == methodName && child is PsiNamedElement) {
                             return Result.success(child)
                         }
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                rethrowIfProcessCanceled(e)
+            }
 
             Result.failure(IllegalStateException(
                 "Ruby method '$methodName' not found in class '$classSymbol'. " +
