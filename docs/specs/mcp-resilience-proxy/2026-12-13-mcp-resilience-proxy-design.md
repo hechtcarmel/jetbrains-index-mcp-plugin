@@ -199,12 +199,16 @@ Client POST → Proxy → Forward fails (connection refused / timeout)
 ```
 
 The proxy holds read requests for up to **25 s** (`--retry-budget`,
-default 25) before giving up. This value is set conservatively below
-Claude Code's observed 30 s HTTP read timeout, so the proxy can always
-deliver a graceful response before the client closes the connection.
-The invariant must hold: **proxy retry deadline < client HTTP timeout**.
-If the IDE does not recover within 25 s, the proxy returns an MCP tool
-error: `"IDE temporarily unavailable — recovering. Retry shortly."`
+default 25) before giving up. This budget bounds **all** per-request
+hold cycles — both transport-level retries (connection refused / timeout)
+and EDT-semantic retries (HTTP 200 isError=true with EDT pattern). The
+invariant must hold: **proxy retry deadline < client HTTP timeout**.
+
+The 25 s value is set conservatively below Claude Code's observed 30 s
+HTTP read timeout, so the proxy can always deliver a graceful response
+before the client closes the connection. If the IDE does not recover
+within 25 s, the proxy returns an MCP tool error:
+`"IDE temporarily unavailable — recovering. Retry shortly."`
 This keeps the client's own retry loop alive instead of hard-failing
 the transport.
 
@@ -228,22 +232,31 @@ synchronously. Ktor sends this as HTTP 200 with `isError=true`. The proxy
 receives a successful HTTP response — transport retry does not trigger.
 
 `ResponseInspector` inspects every response body. If `isError=true` and
-the error text matches the prefix defined by
-`ErrorMessages.EDT_UNRESPONSIVE_PREFIX` (`"IDE UI thread has been
-unresponsive for"`), the proxy applies the same read/write routing logic
-as for transport failures:
+the error text matches the EDT error prefix, the proxy applies the same
+read/write routing logic as for transport failures.
 
-**Cross-process stability guard:** The prefix is extracted to a named
-constant `ErrorMessages.EDT_UNRESPONSIVE_PREFIX` in the plugin's
-`constants` package. The proxy hardcodes the same string (it cannot
-import from the plugin jar — no IntelliJ Platform dependencies). To
-prevent silent divergence, the plugin's test suite includes
-`EdtGateMessageStabilityTest`, which asserts that
-`McpToolDispatcher.callInEpoch`'s EDT error message starts with
-`ErrorMessages.EDT_UNRESPONSIVE_PREFIX`. Any change to the message
-wording breaks this test, alerting the developer to update the proxy's
-copy in `ResponseInspector`. The proxy's `EdtErrorRetryTest` verifies
-its own constant matches the expected prefix.
+**EDT error prefix ownership:** The prefix is owned by the plugin and
+served to the proxy via the `/index-mcp/tool-metadata` endpoint (the
+same endpoint that provides tool classification). The response includes:
+
+```json
+{
+  "tools": [...],
+  "edtErrorPrefix": "IDE UI thread has been unresponsive for"
+}
+```
+
+`ToolMetadataClient` fetches this alongside the tool manifest at startup.
+`ResponseInspector` uses the fetched prefix for pattern matching — it
+contains no hardcoded error strings. If the plugin rewrites the EDT error
+message, the metadata endpoint returns the new prefix, and the proxy
+picks it up automatically on next startup. No cross-module constant
+duplication, no stability tests needed.
+
+The plugin's `ErrorMessages.EDT_UNRESPONSIVE_PREFIX` constant is the
+single source of truth. `McpToolDispatcher.callInEpoch` uses it to build
+the error message. The metadata endpoint returns it. One constant, two
+consumers.
 
 ```
 Client POST → Proxy → Forward → HTTP 200 response received
