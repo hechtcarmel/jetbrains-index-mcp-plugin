@@ -3,6 +3,7 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.server
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpBundle
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpConstants
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ErrorMessages
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.proxy.ProxyLauncher
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.proxy.ProxySettings
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.ServerStatusListener
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.mcp.McpServerFactory
@@ -70,6 +71,7 @@ class McpServerService(
     @Volatile private var isShuttingDown = false
     @Volatile private var restartAttempts = 0
     private val watchdogAlarm = Alarm(Alarm.ThreadToUse.POOLED_THREAD, this)
+    @Volatile private var proxyLauncher: ProxyLauncher? = null
 
     companion object {
         private val LOG = logger<McpServerService>()
@@ -389,6 +391,15 @@ class McpServerService(
         if (isShuttingDown) return
         watchdogAlarm.addRequest({
             if (!isShuttingDown && isInitialized) {
+                val proxyDead = proxyLauncher?.let { launcher ->
+                    ProxySettings.isEnabled() && !launcher.isAlive() && !launcher.intentionallyStopped
+                } ?: false
+
+                if (proxyDead) {
+                    LOG.warn("watchdog: Proxy process died — relaunching")
+                    proxyLauncher?.start()
+                }
+
                 if (!isServerRunning()) {
                     LOG.warn("watchdog: MCP Server not running — triggering restart")
                     scheduleRestart()

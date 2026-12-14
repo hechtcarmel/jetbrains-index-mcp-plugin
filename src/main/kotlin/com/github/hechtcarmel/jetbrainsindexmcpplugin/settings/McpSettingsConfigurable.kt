@@ -3,8 +3,8 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.settings
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpBundle
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpConstants
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.lifecycle.ProjectModeService
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.transport.KtorMcpServer
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.McpServerService
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.transport.KtorMcpServer
 import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
@@ -19,11 +19,11 @@ import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.openapi.util.Disposer
 import com.intellij.ui.DocumentAdapter
 import com.intellij.ui.JBColor
+import com.intellij.ui.SimpleListCellRenderer
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.components.panels.HorizontalLayout
-import com.intellij.ui.SimpleListCellRenderer
 import com.intellij.util.ui.AsyncProcessIcon
 import com.intellij.util.ui.FormBuilder
 import com.intellij.util.ui.JBUI
@@ -35,12 +35,7 @@ import java.net.IDN
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
-import java.util.function.Supplier
-import javax.swing.BoxLayout
-import javax.swing.JComponent
-import javax.swing.JPanel
-import javax.swing.JSpinner
-import javax.swing.SpinnerNumberModel
+import javax.swing.*
 import javax.swing.event.DocumentEvent
 
 class McpSettingsConfigurable internal constructor(
@@ -67,6 +62,10 @@ class McpSettingsConfigurable internal constructor(
     private var lifecycleLogToFileCheckBox: JBCheckBox? = null
     private var minimumOpenProjectsSpinner: JSpinner? = null
     private var managedProjectsContent: JPanel? = null
+
+    // Proxy UI field
+    private var proxyEnabledCheckBox: JBCheckBox? = null
+
 
     private var lastHostValidation: ValidationInfo? = null
     private var hostValidationErrorLabel: JBLabel? = null
@@ -143,6 +142,10 @@ class McpSettingsConfigurable internal constructor(
             add(warningRow)
         }
 
+        proxyEnabledCheckBox = JBCheckBox("Enable MCP Resilience Proxy").apply {
+            toolTipText = "Runs a background process that buffers MCP requests during IDE outages (GC pauses, EDT freezes). The process exits when the IDE closes."
+        }
+
         val lifecyclePanel = createLifecyclePanel()
 
         panel = FormBuilder.createFormBuilder()
@@ -153,6 +156,9 @@ class McpSettingsConfigurable internal constructor(
             .addLabeledComponent(JBLabel(McpBundle.message("settings.availableProjectsMode") + ":"), availableProjectsModeComboBox!!, 1, false)
             .addLabeledComponent(JBLabel(McpBundle.message("settings.responseFormat") + ":"), responseFormatComboBox!!, 1, false)
             .addComponent(syncPanel, 1)
+            .addSeparator(10)
+            .addComponent(JBLabel("Resilience Proxy"), 5)
+            .addComponent(proxyEnabledCheckBox!!, 1)
             .addSeparator(10)
             .addComponent(JBLabel(McpBundle.message("lifecycle.section.title")), 5)
             .addComponent(lifecyclePanel, 1)
@@ -329,7 +335,8 @@ class McpSettingsConfigurable internal constructor(
             dormantToClosedSpinner?.value != settings.dormantToClosedMinutes ||
             lifecycleLogBufferSizeSpinner?.value != settings.lifecycleLogBufferSize ||
             lifecycleLogToFileCheckBox?.isSelected != settings.lifecycleLogToFile ||
-            minimumOpenProjectsSpinner?.value != settings.minimumOpenProjects) {
+            minimumOpenProjectsSpinner?.value != settings.minimumOpenProjects ||
+            proxyEnabledCheckBox?.isSelected != settings.proxyEnabled) {
             return true
         }
 
@@ -424,6 +431,9 @@ class McpSettingsConfigurable internal constructor(
         settings.lifecycleLogToFile = lifecycleLogToFileCheckBox?.isSelected ?: false
         settings.minimumOpenProjects = minimumOpenProjectsSpinner?.value as? Int ?: 4
 
+        val proxyWasEnabled = settings.proxyEnabled
+        settings.state.proxyEnabled = proxyEnabledCheckBox?.isSelected ?: false
+
         if (newHost != oldHost || newPort != oldPort) {
             restartServer(newHost, newPort)
         }
@@ -480,6 +490,7 @@ class McpSettingsConfigurable internal constructor(
         lifecycleLogBufferSizeSpinner?.value = settings.lifecycleLogBufferSize
         lifecycleLogToFileCheckBox?.isSelected = settings.lifecycleLogToFile
         minimumOpenProjectsSpinner?.value = settings.minimumOpenProjects
+        proxyEnabledCheckBox?.isSelected = settings.proxyEnabled
     }
 
     private fun updateHostWarning(host: String) {
