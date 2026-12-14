@@ -84,32 +84,60 @@ already exists.
 
 ### Module Structure
 
-A `proxy/` Gradle subproject producing a standalone jar.
+A `proxy/` Gradle subproject producing a **shadow (fat) jar** — Ktor
+server, Ktor client, kotlinx-coroutines, and kotlinx-serialization-json
+bundled into a single self-contained artifact. The proxy runs as a
+standalone JVM process without an IntelliJ Platform classpath.
 
-- **No IntelliJ Platform dependencies** — just Ktor server, Ktor client,
-  coroutines, kotlinx-serialization-json
-- Testable independently of the platform test fixtures
-- Ships inside the plugin zip alongside the plugin jar
+Gradle wiring:
+- `settings.gradle.kts`: `include(":proxy")`
+- `proxy/build.gradle.kts`: shadow jar configuration, no IntelliJ
+  Platform plugin block; `com.github.johnrengelman.shadow` plugin
+  produces `proxy/build/libs/proxy-all.jar`
+- Root `build.gradle.kts`: `dependencies { runtimeOnly(project(":proxy")) }`
+  to include the shadow jar in the plugin zip
+
+The shadow jar is located at plugin runtime via `PluginManagerCore` by
+`ProxyLauncher`.
+
+**No IntelliJ Platform dependencies** — testable independently of the
+platform test fixtures.
+
+Two new non-MCP endpoints are added to `KtorMcpServer.kt`:
+
+```
+GET /index-mcp/health        → {"edtLastHeartbeatAgoMs": 1234, "edtResponsive": true}
+GET /index-mcp/tool-metadata → {"tools": [{"name": "ide_find_references", "retryable": true}, ...]}
+```
+
+Both bypass `McpToolDispatcher`. The health endpoint reads directly from
+`EdtHeartbeatService`. The metadata endpoint reads from `ToolRegistry`.
+Neither requires project context.
 
 ### Components
 
 ```
 proxy/
+├── build.gradle.kts                # shadow jar; Ktor, coroutines, serialization
 ├── src/main/kotlin/
 │   ├── ProxyServer.kt          # Ktor server accepting MCP requests
 │   ├── RequestForwarder.kt     # Ktor client forwarding to IDE
-│   ├── HealthMonitor.kt        # Periodic ide_index_status polling
-│   ├── WriteGuard.kt           # Read/write tool classification
+│   ├── ResponseInspector.kt    # Detects MCP-semantic errors (EDT gate pattern)
+│   ├── ToolMetadataClient.kt   # Fetches write/read classification from IDE
+│   ├── HealthMonitor.kt        # Periodic /health endpoint polling
+│   ├── WriteGuard.kt           # Read/write routing using fetched metadata
 │   ├── ParentWatcher.kt        # PID monitoring + exit
-│   ├── IdeRestarter.kt         # Kill + relaunch logic
+│   ├── IdeRestarter.kt         # Kill + relaunch (dedicated thread pool)
 │   └── ProxyMain.kt            # CLI entry point
 └── src/test/kotlin/
     ├── ProxyForwardingTest.kt
     ├── RetryOnDisconnectTest.kt
+    ├── EdtErrorRetryTest.kt
     ├── WriteGuardTest.kt
     ├── HealthMonitorTest.kt
     ├── ParentWatcherTest.kt
     ├── IdeRestarterTest.kt
+    ├── CircuitBreakerTest.kt
     ├── TimeoutBudgetTest.kt
     └── UnknownToolDefaultsToWriteTest.kt
 
@@ -150,21 +178,47 @@ Client POST → Proxy → Forward POST to IDE → Response → Return to client
 
 Minimal overhead: one extra HTTP hop on loopback.
 
-#### Transient outage (GC pause, brief freeze)
+#### Transient outage — transport-level (connection refused / timeout)
 
 ```
 Client POST → Proxy → Forward fails (connection refused / timeout)
-                     → Check tool name
-                     → Write tool? Return error immediately
-                     → Read tool? Hold, retry every 2s
+                     → WriteGuard: write tool? Return error immediately
+                     → WriteGuard: read tool? Hold, retry every 2s
                      → IDE recovers → Forward succeeds → Return to client
 ```
 
-If the proxy cannot deliver a response within the client's timeout
-budget, it returns an MCP tool error:
+The proxy holds read requests for up to **25 s** before giving up. This
+value is set conservatively below Claude Code's observed 30 s HTTP read
+timeout, so the proxy can always deliver a graceful response before the
+client closes the connection. The invariant must hold: **proxy retry
+deadline < client HTTP timeout**. If the IDE does not recover within
+25 s, the proxy returns an MCP tool error:
 `"IDE temporarily unavailable — recovering. Retry shortly."`
 This keeps the client's own retry loop alive instead of hard-failing
 the transport.
+
+#### Transient outage — EDT-semantic error (HTTP 200, isError=true)
+
+When the EDT is frozen but Ktor workers remain responsive (EDT-exclusive
+freeze), `McpToolDispatcher.callInEpoch` returns `CallToolResult.error`
+synchronously. Ktor sends this as HTTP 200 with `isError=true`. The proxy
+receives a successful HTTP response — transport retry does not trigger.
+
+`ResponseInspector` inspects every response body. If `isError=true` and
+the error text matches the prefix `"IDE UI thread has been unresponsive for"`,
+the proxy applies the same read/write routing logic as for transport failures:
+
+```
+Client POST → Proxy → Forward → HTTP 200 response received
+                     → ResponseInspector: EDT-unresponsive pattern detected?
+                     → WriteGuard: write tool? Pass error through immediately
+                     → WriteGuard: read tool? Hold, retry every 2s
+                     → HealthMonitor detects stale heartbeat via /health
+                     → IDE recovers (or is restarted) → retry succeeds
+```
+
+Any other `isError=true` response (tool not found, disabled tool, etc.)
+is passed through unchanged.
 
 #### Sustained freeze (EDT frozen >120s)
 
@@ -208,36 +262,67 @@ second instance runs without proxy protection; this is an unsupported
 configuration. Running multiple instances of different products (IntelliJ
 on 29170, PyCharm on 29172) is fully supported as per the port table.
 
+**Port shift sequence (enabling proxy):** The enable sequence is strictly
+ordered to prevent race conditions:
+
+1. `McpServerService.startServer(29270)` — start Ktor on the internal
+   port and wait for `StartResult.Success`
+2. `McpServerService.stopServer(29170)` — stop Ktor on the well-known
+   port (up to 2 s graceful shutdown)
+3. `ProxyLauncher.start()` — spawn the proxy; it binds port 29170
+
+This ordering eliminates the race where the proxy tries to bind 29170
+before the IDE has released it. The brief gap between steps 2 and 3
+(Ktor stop + JVM startup, typically <3 s) is unavoidable: MCP clients
+get "connection refused" during this window, which is shorter than
+typical client retry intervals.
+
+**Startup grace period and 29270 collision diagnostic:** The proxy waits
+up to 30 s for a successful `ide_index_status` response on port 29270
+before accepting client connections (startup grace period). If 29270
+remains unavailable beyond 30 s while `parentPid` is alive, the proxy
+concludes this is a port conflict (not a startup delay) and returns a
+diagnostic error on all forwarded requests:
+`"IDE is running but the internal MCP port (29270) is unavailable —
+check for port conflicts."` This distinguishes a permanent bind failure
+from a transient startup delay, without blocking indefinitely.
+
 **Client config:** The "Install on Coding Agents" button always advertises
 the well-known port — the client config never changes.
 
 ### Health Monitoring
 
-The proxy periodically (every 10s) sends an `ide_index_status` call to
-the internal port. This returns `edtLastHeartbeatAgoMs` from the existing
-`IndexStatusResult`.
+The proxy polls a **dedicated health endpoint** on the internal port every
+10s:
 
-**Important:** When the EDT has been unresponsive for >90s,
-`McpToolDispatcher` returns a JSON-RPC tool error (isError=true) before
-dispatching to `GetIndexStatusTool`. The proxy therefore cannot read
-`edtLastHeartbeatAgoMs` from a tool error response — it must interpret
-the error itself as a signal of degraded IDE state.
+```
+GET /index-mcp/health
+→ {"edtLastHeartbeatAgoMs": 1234, "edtResponsive": true}
+```
 
-Five states:
+This endpoint is added to `KtorMcpServer.kt`. It reads directly from
+`EdtHeartbeatService` and **bypasses `McpToolDispatcher` entirely** —
+it returns heartbeat data regardless of EDT state, requires no project
+context, and does not compete with tool calls for dispatcher resources.
 
-| Condition | Interpretation | Proxy action |
-|-----------|---------------|--------------|
-| `edtLastHeartbeatAgoMs` < 90,000 | Healthy | Forward normally |
-| `edtLastHeartbeatAgoMs` 90,000–120,000 | Degraded | Forward, log warning |
-| `edtLastHeartbeatAgoMs` > 120,000 | Frozen | Kill + relaunch + exit |
-| `ide_index_status` returns tool error (isError=true) | EDT frozen (>90s) | Treat as Degraded; escalate to Frozen after 30s of continuous errors |
+Using `ide_index_status` as the health check would not work: when the
+EDT is frozen for >90s, `McpToolDispatcher.callInEpoch` returns
+`CallToolResult.error` before dispatching to `GetIndexStatusTool`,
+blocking access to heartbeat data via the tool path. The dedicated
+endpoint reads `EdtHeartbeatService.msSinceLastHeartbeat()` directly.
+
+Four states:
+
+| `edtLastHeartbeatAgoMs` | Interpretation | Proxy action |
+|-------------------------|---------------|--------------|
+| < 90,000 | Healthy | Forward normally |
+| 90,000–120,000 | Degraded | Forward read requests; hold if error received; log warning |
+| > 120,000 | Frozen | Kill + relaunch + exit (circuit breaker applies) |
 | Connection refused | IDE down | Buffer read requests, fail writes |
 
 The 90s threshold aligns with `EdtHeartbeatService.UNRESPONSIVE_THRESHOLD_MS`.
 The 120s kill threshold provides a 30s buffer above the fail-fast gate
-to avoid racing with legitimate recovery. The tool-error path escalates
-to Frozen after 30s of continuous errors to handle the case where the
-EDT is so frozen that even the dispatcher's cheap check takes >90s.
+to avoid racing with legitimate recovery.
 
 ### Write Safety
 
@@ -303,12 +388,20 @@ passed as `--ide-restart-cmd`.
 
 `ProxyLauncher` stores the returned `Process` reference.
 
-**Run:** Proxy polls `ProcessHandle.of(parentPid)` every 5s. If the
-parent is gone, the proxy exits with code 0.
+**Run:** Proxy polls `ProcessHandle.of(parentPid)` every 5 s. Exit
+condition uses `.isAlive()` not `.isPresent()`:
+`ProcessHandle.of(parentPid).map { it.isAlive() }.orElse(false) == false`.
+This correctly handles zombie processes on Unix where the PID remains in
+the process table after exit but `isAlive()` returns `false`.
 
 **Kill + relaunch:** When the heartbeat exceeds the kill threshold:
-1. Return error responses to any in-flight requests
-2. `ProcessHandle.of(parentPid).get().destroyForcibly()`
+1. **Immediately** cancel all held read requests and return MCP tool
+   errors (`"IDE frozen — restarting. Retry in ~30 s."`). Do not wait
+   for the next ParentWatcher poll cycle. This ensures held requests
+   are not silently dropped during the up-to-5 s poll gap.
+2. `ProcessHandle.of(parentPid).ifPresent { it.destroyForcibly() }`.
+   The `ifPresent` guard handles the race where the IDE exits in the
+   instant between the kill decision and the kill call.
 3. Execute `--ide-restart-cmd` via `ProcessBuilder`
 4. Exit with code 0 (parent PID gone triggers normal exit)
 
@@ -374,7 +467,22 @@ Added to Settings → Tools → Index MCP Server:
   when EDT is unresponsive for >90s. With the proxy, these errors are
   caught and can trigger the proxy's retry/kill logic instead of
   reaching the client. When `ide_index_status` itself hits this gate,
-  the proxy treats the tool error as a Degraded state signal.
+  the proxy treats the tool error as a Degraded state signal. During
+  the degraded window (90–120 s), the proxy holds read requests rather
+  than delivering gate errors to the client.
+- **Long-poll tools** (`ide_build_project`, `ide_run_tests`,
+  `ide_project_diagnostics`, `ide_open_project`, `ide_open_workspace`):
+  These execute synchronously to completion — they block the HTTP
+  connection until done and do **not** return an async operation ID.
+  When the IDE is killed mid-execution, the proxy's kill flow step 1
+  ("immediately cancel all held requests") covers these: the proxy
+  returns `"IDE frozen — restarting. Retry in ~30 s."` on the open
+  HTTP connection before killing the IDE. The client can retry the
+  full operation from scratch against the new IDE.
+  Note: `ide_build_project` and `ide_run_tests` are classified as write
+  tools (no retry by proxy) since retrying them would launch duplicate
+  builds or test runs. `ide_project_diagnostics` is a read tool
+  (retryable) since it reads without side effects.
 - **"Install on Coding Agents" button:** When proxy is enabled,
   configures the well-known port (proxy port). When disabled,
   configures the IDE's direct port. No change to client config format.
@@ -388,7 +496,10 @@ Added to Settings → Tools → Index MCP Server:
 | `ProxyForwardingTest` | Requests forwarded to mock backend, response returned to client |
 | `RetryOnDisconnectTest` | Mock backend goes down, proxy holds read request, backend comes back, request succeeds |
 | `WriteGuardTest` | Write tool timeout returns error without retry; read tool retries |
-| `HealthMonitorTest` | Parses `ide_index_status` JSON, detects stale heartbeat, triggers callback |
+| `HealthMonitorTest` | Parses `ide_index_status` JSON for healthy/frozen states; detects tool-error escalation to Frozen after 30 s |
+| `DegradedWindowHoldTest` | Proxy holds reads and fails writes when health poll returns degraded state |
+| `StartupGracePeriodTest` | Proxy waits 30 s before accepting clients when 29270 is unavailable at start |
+| `Port29270CollisionTest` | After 30 s of 29270 refused with live parentPid, proxy returns diagnostic error |
 | `ParentWatcherTest` | Proxy exits when monitored PID disappears |
 | `IdeRestarterTest` | Verifies kill command and launch command execution |
 | `TimeoutBudgetTest` | Proxy responds within configured budget even when backend is slow |
@@ -400,7 +511,8 @@ Added to Settings → Tools → Index MCP Server:
 |------|-----------------|
 | `ProxyLauncherTest` | Child process spawned with correct arguments, correct JBR path |
 | `PortShiftTest` | Ktor binds to internal port when proxy enabled, well-known port when disabled |
-| `SettingsToggleTest` | Enabling proxy shifts port and spawns process; disabling reverses |
+| `PortShiftSequenceTest` | startServer(29270) completes before stopServer(29170) before ProxyLauncher.start() |
+| `SettingsToggleTest` | Enabling proxy shifts port and spawns process; disabling calls stop() and proxy exits before Ktor rebinds 29170 |
 | `InstallButtonTest` | "Install on Coding Agents" uses proxy port when enabled |
 
 ### Manual testing protocol
