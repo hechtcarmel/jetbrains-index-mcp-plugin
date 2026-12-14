@@ -115,6 +115,32 @@ Both bypass `McpToolDispatcher`. The health endpoint reads directly from
 and `ErrorMessages.EDT_UNRESPONSIVE_PREFIX`. Neither requires project
 context.
 
+**Plugin prerequisite code changes (PR scope):**
+
+1. **`ErrorMessages.kt`** — add `EDT_UNRESPONSIVE_PREFIX`:
+   ```kotlin
+   const val EDT_UNRESPONSIVE_PREFIX = "IDE UI thread has been unresponsive for"
+   ```
+   This constant is the stable, matchable prefix before the dynamic `${ms/1000}s` suffix.
+
+2. **`McpToolDispatcher.callInEpoch`** — rewrite the EDT error return to use the constant:
+   ```kotlin
+   return CallToolResult.error(
+       "${ErrorMessages.EDT_UNRESPONSIVE_PREFIX} ${unresponsiveMs / 1000}s — " +
+           "tool calls requiring the IDE are unavailable. Consider restarting the IDE."
+   )
+   ```
+   The metadata endpoint then returns `ErrorMessages.EDT_UNRESPONSIVE_PREFIX` as `edtErrorPrefix`.
+
+3. **`McpTool` interface** — add a `retryable` property with a default:
+   ```kotlin
+   val retryable: Boolean get() = false
+   ```
+   The default is `false` (write/non-retryable) — the safety policy. Existing implementations
+   do not need to be modified; they inherit `false`. Read-only tools explicitly override
+   to `true`. The metadata endpoint reads `tool.retryable` from `ToolRegistry.getAllTools()`
+   to build the classification manifest.
+
 ### Components
 
 ```
@@ -147,16 +173,18 @@ proxy/
     └── UnknownToolDefaultsToWriteTest.kt
 
 plugin (existing)/
-├── ProxyLauncher.kt            # Spawns and monitors the child process
-├── ProxySettings.kt            # Settings UI additions
-├── ProxyLauncherTest.kt        # Child process spawning
-├── ProxyDeathRecoveryTest.kt   # Watchdog proxy restart
-├── PortShiftTest.kt            # Port binding per proxy state
-├── PortShiftSequenceTest.kt    # Enable sequence ordering
-├── SettingsToggleTest.kt       # Enable/disable lifecycle
-├── InstallButtonTest.kt        # Client config port selection
-├── HealthEndpointTest.kt       # /health endpoint integration
-└── ToolMetadataEndpointTest.kt # /tool-metadata endpoint integration
+├── ProxyLauncher.kt                     # Spawns and monitors the child process
+├── ProxySettings.kt                     # Settings UI additions
+├── ProxyLauncherTest.kt                 # Child process spawning
+├── ProxyDeathRecoveryTest.kt            # Watchdog proxy restart
+├── PortShiftTest.kt                     # Port binding per proxy state
+├── PortShiftSequenceTest.kt             # Enable sequence ordering
+├── SettingsToggleTest.kt                # Enable/disable lifecycle
+├── InstallButtonTest.kt                 # Client config port selection
+├── HealthEndpointTest.kt                # /health endpoint integration
+├── ToolMetadataEndpointTest.kt          # /tool-metadata endpoint integration
+├── ToolMetadataEndpointEdtPrefixTest.kt # /tool-metadata includes edtErrorPrefix matching ErrorMessages constant
+└── RestartCommandUnavailableTest.kt     # command() empty → proxy starts without restart cmd; notification shown
 ```
 
 ### Transport scope
@@ -213,6 +241,13 @@ within 25 s, the proxy returns an MCP tool error:
 This keeps the client's own retry loop alive instead of hard-failing
 the transport.
 
+**Client timeout assumption:** The `--retry-budget` default of 25 s assumes the
+MCP client's HTTP read timeout is at least 30 s. Operators using MCP clients
+with shorter timeouts (e.g. 15 s or 20 s) must lower `--retry-budget` accordingly
+so the proxy's graceful error is delivered before the client closes the
+connection. The proxy has no way to discover the client's timeout — this is a
+configuration responsibility.
+
 **Relationship between retry budget and kill threshold:** These are
 independent mechanisms at different levels. The retry budget (25 s) is
 per-request — it bounds how long a single read request is held. The kill
@@ -259,6 +294,16 @@ single source of truth. `McpToolDispatcher.callInEpoch` uses it to build
 the error message. The metadata endpoint returns it. One constant, two
 consumers.
 
+**Startup window safety:** During the metadata fetch retry window (before the
+first successful `/index-mcp/tool-metadata` response), `ResponseInspector`
+uses a **compile-time default** `"IDE UI thread has been unresponsive for"` as
+the `edtErrorPrefix`. This matches the value of `ErrorMessages.EDT_UNRESPONSIVE_PREFIX`
+(which is a stable plugin constant, not a dynamic value). Once the metadata
+fetch succeeds, the fetched value replaces the default. This eliminates the
+startup window safety gap: `ResponseInspector` can detect and hold EDT-frozen
+read requests from the first forwarded request onward, even before metadata
+is available.
+
 ```
 Client POST → Proxy → Forward → HTTP 200 response received
                      → ResponseInspector: EDT-unresponsive pattern detected?
@@ -303,14 +348,18 @@ owned by `ProxySettings`, not `McpSettings`.
 
 **Multi-instance conflict:** Running two instances of the same IDE
 product with proxy enabled on both causes a port conflict — both attempt
-to bind the well-known port as the proxy port and both attempt to bind
-the internal port. The second instance's proxy will fail to bind the
-well-known port (address in use). In this case, `ProxyLauncher` catches
-the bind failure, logs an error notification ("Resilience proxy could
-not start: port 29170 already in use — running in direct mode"), and
-`McpServerService` binds to the well-known port directly instead. The
-second instance runs without proxy protection; this is an unsupported
-configuration. Running multiple instances of different products (IntelliJ
+to bind the well-known port as the proxy port (29170) and the internal
+port (29270). The second instance's proxy will fail to bind 29170
+(already held by instance 1's proxy). When this happens, `ProxyLauncher`
+catches the bind failure and displays a notification:
+"Resilience proxy could not start: port 29170 already in use by another
+IntelliJ instance. MCP is unavailable for this window. Disable the
+proxy on one instance."
+`McpServerService` does **not** attempt to bind 29170 directly — 29170
+is still held by instance 1's proxy and the bind would also fail. The
+second instance's MCP server is simply unavailable in this configuration.
+This is an unsupported scenario and the user must disable the proxy on
+one instance. Running multiple instances of different products (IntelliJ
 on 29170, PyCharm on 29172) is fully supported as per the port table.
 
 **Port shift sequence (enabling proxy):** The enable sequence is strictly
@@ -364,8 +413,8 @@ endpoint reads `EdtHeartbeatService.msSinceLastHeartbeat()` directly.
 
 Four states:
 
-| `edtLastHeartbeatAgoMs` | Interpretation | Proxy action |
-|-------------------------|---------------|--------------|
+| `edtLastHeartbeatAgoMs` | Interpretation | HealthMonitor background action |
+|-------------------------|---------------|----------------------------------|
 | < 90,000 | Healthy | Forward normally |
 | 90,000–120,000 | Degraded | Forward normally; log warning |
 | > 120,000 | Frozen | Kill + relaunch + exit (circuit breaker applies) |
@@ -375,14 +424,27 @@ The 90s threshold aligns with `EdtHeartbeatService.UNRESPONSIVE_THRESHOLD_MS`.
 The 120s kill threshold provides a 30s buffer above the fail-fast gate
 to avoid racing with legitimate recovery.
 
-**Health state vs per-request error handling:** The health state table
-describes `HealthMonitor`'s background decisions (logging, escalation to
-kill). Per-request error handling is `ResponseInspector`'s concern: when
-a forwarded request returns an EDT-pattern error (HTTP 200, isError=true),
-`ResponseInspector` holds and retries read tools regardless of the
-current health state. These are independent mechanisms — health state
-drives macro recovery (kill threshold), `ResponseInspector` drives
-micro recovery (per-request retry within the retry budget).
+**Health state vs per-request error handling:** The state table describes
+`HealthMonitor`'s background decisions (logging, escalation to kill). "Forward
+normally" means `HealthMonitor` takes no additional blocking action — it does
+not hold or fail requests proactively based on health state. Per-request error
+handling is `ResponseInspector`'s concern: when a forwarded request returns an
+EDT-pattern error (HTTP 200, isError=true), `ResponseInspector` holds read
+tools and immediately fails write tools, **regardless of the current health
+state**. These are independent mechanisms. In the degraded window (90–120s),
+the fail-fast gate is already firing on every tool call — responses come back
+as EDT errors — so `ResponseInspector` is actively holding reads and failing
+writes through its per-request path, while `HealthMonitor` only logs a warning.
+`DegradedWindowHoldTest` tests this end-to-end behaviour: requests that arrive
+during the degraded window receive EDT-error responses, and `ResponseInspector`
+routes them correctly. It does NOT test `HealthMonitor`-driven blocking.
+
+**Health poll timeout:** The health GET is wrapped in a 5 s timeout
+(`--health-poll-timeout`, default 5000 ms). If the Ktor HTTP worker itself
+is frozen (CIO thread pool exhaustion, OS-level socket hang), the poll
+times out and is treated as a "connection refused" state — read requests
+are buffered, write requests fail. Without this timeout, a frozen HTTP
+layer would silently prevent the kill threshold from ever being evaluated.
 
 ### Write Safety
 
@@ -483,24 +545,36 @@ the process table after exit but `isAlive()` returns `false`.
 **Kill + relaunch with circuit breaker:** When the heartbeat exceeds
 the kill threshold:
 1. **Immediately** cancel all held read requests and return MCP tool
-   errors (`"IDE frozen — restarting. Retry in ~30 s."`). Do not wait
-   for the next ParentWatcher poll cycle. This ensures held requests
-   are not silently dropped during the up-to-5 s poll gap.
-2. If `restartCount >= 3`, emit a notification
+   errors:
+   `"IDE frozen — restarting. Recovery typically takes 1–2 minutes.
+   Any in-progress operations (builds, test runs) must be restarted
+   fresh after reconnecting."`
+   Do not wait for the next ParentWatcher poll cycle. This ensures held
+   requests are not silently dropped during the up-to-5 s poll gap. The
+   message warns LLM clients that build/test operation IDs held before
+   the restart are invalid and must not be reused.
+2. Persist `restartCount` to a temp file keyed by listen port:
+   `/tmp/mcp-proxy-{port}.state` (JSON: `{"killCount": N}`). Read this
+   file at proxy startup to restore `restartCount` across proxy generations.
+   This ensures the circuit breaker counts **all** IDE kills initiated
+   across the entire restart chain, not just those by the current proxy
+   process. After circuit breaker fires, the state file must be cleaned up.
+3. If `restartCount >= 3`, emit a notification
    (`"IDE restart loop detected — proxy giving up after 3 attempts"`)
-   and exit with code 1. This prevents kill loops when the IDE crashes
-   on startup (OOM, corrupted workspace, broken plugin).
-3. `ProcessHandle.of(parentPid).ifPresent { it.destroyForcibly() }`.
+   and exit with code 1. `ProxyLauncher` treats exit code 1 as a
+   terminal failure and does not relaunch the proxy on the new IDE.
+4. `ProcessHandle.of(parentPid).ifPresent { it.destroyForcibly() }`.
    The `ifPresent` guard handles the race where the IDE exits in the
    instant between the kill decision and the kill call.
-4. Wait `backoff[restartCount]` ms (5s, 15s, 30s — matching
+5. Wait `backoff[restartCount]` ms (5s, 15s, 30s — matching
    `McpServerService.RESTART_BACKOFF_MS`) before relaunching.
-5. Execute `--ide-restart-cmd` via `ProcessBuilder`.
-6. Increment `restartCount`.
-7. Exit with code 0 (parent PID gone triggers normal exit).
+6. Execute `--ide-restart-cmd` via `ProcessBuilder`.
+7. Increment `restartCount` and persist to state file.
+8. Exit with code 0 (parent PID gone triggers normal exit).
 
 The new IDE instance starts, the plugin initializes, and
-`ProxyLauncher.start()` spawns a fresh proxy (with a fresh restart count).
+`ProxyLauncher.start()` spawns a new proxy. The new proxy reads the
+state file at startup and resumes the cross-generation `restartCount`.
 
 **Thread pool isolation for IdeRestarter:** `IdeRestarter` runs on a
 dedicated single-thread executor, separate from Ktor's worker pool. A
@@ -512,8 +586,22 @@ kill/relaunch path.
 **Proxy crash recovery:** If the proxy process dies while the IDE is
 still running (OOM, unhandled exception), `ProxyLauncher` detects this
 via the existing `McpServerService` watchdog alarm (which runs every 30s).
-The watchdog checks `proxyLauncher.isAlive()` in addition to the Ktor
-server state. If the proxy is dead but was not intentionally stopped
+
+`McpServerService.scheduleWatchdog()` **must be modified** to check proxy
+liveness in addition to Ktor server state. The updated watchdog condition:
+```
+if (!isServerRunning() ||
+    (proxyEnabled && proxyLauncher != null &&
+     !proxyLauncher.isAlive() && !proxyLauncher.intentionallyStopped)) {
+    scheduleRestart()  // or ProxyLauncher.restart() for proxy-only recovery
+}
+```
+When the proxy dies, the IDE's Ktor server remains running on port 29270
+and `isServerRunning()` returns `true` — only the proxy liveness check
+detects the problem. `McpServerService` must hold a reference to
+`ProxyLauncher` (set during `initialize()` when proxy is enabled).
+
+If the proxy is dead but not intentionally stopped
 (`ProxyLauncher.intentionallyStopped == false`), the watchdog calls
 `ProxyLauncher.restart()` with the same arguments. The proxy's absence
 means the well-known port (29170) is vacant — the IDE's Ktor server
