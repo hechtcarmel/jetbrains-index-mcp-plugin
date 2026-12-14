@@ -2,11 +2,7 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.settings
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpConstants
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ToolNames
-import com.intellij.openapi.components.PersistentStateComponent
-import com.intellij.openapi.components.Service
-import com.intellij.openapi.components.State
-import com.intellij.openapi.components.Storage
-import com.intellij.openapi.components.service
+import com.intellij.openapi.components.*
 
 private object ToolSettingsDefaults {
     const val CURRENT_SCHEMA_VERSION = 10
@@ -110,6 +106,8 @@ class McpSettings : PersistentStateComponent<McpSettings.State> {
         var lifecycleLogToFile: Boolean = false,
         var minimumOpenProjects: Int = 4,
         var settingsSchemaVersion: Int = 0,
+        // Resilience proxy
+        var proxyEnabled: Boolean = false,
     )
 
     private var state = State()
@@ -196,6 +194,8 @@ class McpSettings : PersistentStateComponent<McpSettings.State> {
     var minimumOpenProjects: Int
         get() = state.minimumOpenProjects
         set(value) { state.minimumOpenProjects = value }
+    val proxyEnabled: Boolean
+        get() = state.proxyEnabled
 
 
     fun isToolEnabled(toolName: String): Boolean = toolName !in state.disabledTools
