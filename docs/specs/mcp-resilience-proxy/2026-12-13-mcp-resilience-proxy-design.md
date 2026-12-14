@@ -682,8 +682,11 @@ Added to Settings → Tools → Index MCP Server:
   **Proxy behaviour during kill flow:** Step 1 of the kill flow
   ("immediately cancel all held requests") covers any in-progress
   long-poll call that is currently blocking on the proxy's HTTP
-  connection. The proxy returns `"IDE frozen — restarting. Retry in
-  ~30 s."` on the open connection before killing the IDE.
+  connection. The proxy returns
+  `"IDE frozen — restarting. Recovery typically takes 1–2 minutes.
+  Any in-progress operations (builds, test runs) must be restarted
+  fresh after reconnecting."`
+  on the open connection before killing the IDE.
 
   **Write guard classification:** `ide_build_project` and
   `ide_run_tests` are non-retryable (write) because retrying them
@@ -767,7 +770,7 @@ Added to Settings → Tools → Index MCP Server:
 | IdeRestarter blocked by Ktor deadlock | Dedicated single-thread executor for `IdeRestarter`, isolated from Ktor worker pool. |
 | Port +100 collides | Internal ports (29270–29299) do not overlap with any IDE's default port (29170–29199). |
 | SSE clients broken by proxy enable | SSE limitation documented in settings UI. SSE is a legacy transport; primary clients use Streamable HTTP. |
-| Same-product multi-instance port conflict | Second instance's proxy fails to bind, falls back to direct mode with user notification. |
+| Same-product multi-instance port conflict | Second instance's proxy fails to bind; MCP is unavailable for that instance. User notified to disable proxy on one instance. |
 
 ## References
 
