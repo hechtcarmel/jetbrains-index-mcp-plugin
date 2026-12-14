@@ -3,6 +3,7 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.server
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpBundle
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpConstants
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ErrorMessages
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.proxy.ProxySettings
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.ServerStatusListener
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.mcp.McpServerFactory
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.mcp.McpToolDispatcher
@@ -113,7 +114,7 @@ class McpServerService(
         if (startServer) {
             EdtHeartbeatService.getInstance()
             val settings = McpSettings.getInstance()
-            val port = settings.serverPort
+            val port = ProxySettings.effectiveIdePort()
             val host = settings.serverHost
             startServer(host, port)
             LOG.info("MCP Server Service initialized with Ktor CIO server")
