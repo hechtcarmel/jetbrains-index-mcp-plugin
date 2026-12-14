@@ -107,12 +107,13 @@ Two new non-MCP endpoints are added to `KtorMcpServer.kt`:
 
 ```
 GET /index-mcp/health        → {"edtLastHeartbeatAgoMs": 1234, "edtResponsive": true}
-GET /index-mcp/tool-metadata → {"tools": [{"name": "ide_find_references", "retryable": true}, ...]}
+GET /index-mcp/tool-metadata → {"tools": [...], "edtErrorPrefix": "IDE UI thread has been unresponsive for"}
 ```
 
 Both bypass `McpToolDispatcher`. The health endpoint reads directly from
-`EdtHeartbeatService`. The metadata endpoint reads from `ToolRegistry`.
-Neither requires project context.
+`EdtHeartbeatService`. The metadata endpoint reads from `ToolRegistry`
+and `ErrorMessages.EDT_UNRESPONSIVE_PREFIX`. Neither requires project
+context.
 
 ### Components
 
@@ -366,13 +367,22 @@ Four states:
 | `edtLastHeartbeatAgoMs` | Interpretation | Proxy action |
 |-------------------------|---------------|--------------|
 | < 90,000 | Healthy | Forward normally |
-| 90,000–120,000 | Degraded | Forward read requests; hold if error received; log warning |
+| 90,000–120,000 | Degraded | Forward normally; log warning |
 | > 120,000 | Frozen | Kill + relaunch + exit (circuit breaker applies) |
 | Connection refused | IDE down | Buffer read requests, fail writes |
 
 The 90s threshold aligns with `EdtHeartbeatService.UNRESPONSIVE_THRESHOLD_MS`.
 The 120s kill threshold provides a 30s buffer above the fail-fast gate
 to avoid racing with legitimate recovery.
+
+**Health state vs per-request error handling:** The health state table
+describes `HealthMonitor`'s background decisions (logging, escalation to
+kill). Per-request error handling is `ResponseInspector`'s concern: when
+a forwarded request returns an EDT-pattern error (HTTP 200, isError=true),
+`ResponseInspector` holds and retries read tools regardless of the
+current health state. These are independent mechanisms — health state
+drives macro recovery (kill threshold), `ResponseInspector` drives
+micro recovery (per-request retry within the retry budget).
 
 ### Write Safety
 
@@ -382,13 +392,17 @@ the internal port:
 
 ```
 GET /index-mcp/tool-metadata
-→ {"tools": [{"name": "ide_find_references", "retryable": true}, ...]}
+→ {
+    "tools": [{"name": "ide_find_references", "retryable": true}, ...],
+    "edtErrorPrefix": "IDE UI thread has been unresponsive for"
+  }
 ```
 
 This endpoint is added to `KtorMcpServer.kt`. It reads from `ToolRegistry`
-where each tool declares its `retryable` flag in the tool descriptor. The
-proxy retries this fetch (5s backoff) until the IDE is ready. `WriteGuard`
-loads the manifest and uses it for routing decisions.
+(tool classification) and `ErrorMessages.EDT_UNRESPONSIVE_PREFIX` (EDT
+error pattern). The proxy retries this fetch (5s backoff) until the IDE
+is ready. `WriteGuard` loads the tool manifest for routing decisions.
+`ResponseInspector` loads the `edtErrorPrefix` for EDT error detection.
 
 This eliminates the dual-ownership problem: when the plugin adds a new
 tool, it declares its `retryable` flag in the tool descriptor, and the
@@ -603,7 +617,7 @@ Added to Settings → Tools → Index MCP Server:
 | `RetryOnDisconnectTest` | Mock backend goes down, proxy holds read request, backend comes back, request succeeds |
 | `WriteGuardTest` | Write tool timeout returns error without retry; read tool retries |
 | `HealthMonitorTest` | Parses `/health` JSON for healthy/frozen/degraded states |
-| `EdtErrorRetryTest` | Mock returns HTTP 200 isError=true with EDT pattern; read tool held and retried; write tool passes error through; proxy constant matches expected prefix |
+| `EdtErrorRetryTest` | Mock returns HTTP 200 isError=true with EDT pattern; read tool held and retried; write tool passes error through; prefix loaded from metadata |
 | `BufferingOnlyModeTest` | Proxy started without `--ide-restart-cmd` skips kill+relaunch on frozen IDE; still holds reads and fails writes |
 | `DegradedWindowHoldTest` | Proxy holds reads and fails writes when health poll returns degraded state |
 | `StartupGracePeriodTest` | Proxy waits 30 s before accepting clients when 29270 is unavailable at start |
@@ -627,7 +641,7 @@ Added to Settings → Tools → Index MCP Server:
 | `InstallButtonTest` | "Install on Coding Agents" uses proxy port when enabled |
 | `HealthEndpointTest` | `/index-mcp/health` returns heartbeat data, bypasses dispatcher even when EDT is frozen |
 | `ToolMetadataEndpointTest` | `/index-mcp/tool-metadata` returns classification manifest from ToolRegistry |
-| `EdtGateMessageStabilityTest` | Asserts `McpToolDispatcher`'s EDT error message starts with `ErrorMessages.EDT_UNRESPONSIVE_PREFIX` — guards against silent proxy breakage |
+| `ToolMetadataEndpointEdtPrefixTest` | `/index-mcp/tool-metadata` response includes `edtErrorPrefix` matching `ErrorMessages.EDT_UNRESPONSIVE_PREFIX` |
 | `RestartCommandUnavailableTest` | When `ProcessHandle.Info.command()` returns empty, proxy starts without `--ide-restart-cmd`; notification shown |
 
 ### Manual testing protocol
