@@ -14,6 +14,8 @@ import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.response.respond
+import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.modelcontextprotocol.kotlin.sdk.server.mcpStatelessStreamableHttp
 import io.modelcontextprotocol.kotlin.sdk.types.McpJson
@@ -48,7 +50,9 @@ class KtorMcpServer(
     private val serverFactory: McpServerFactory,
     private val legacySseTransports: LegacySseTransports,
     private val coroutineScope: CoroutineScope,
-    private val onUnexpectedStop: (() -> Unit)? = null
+    private val onUnexpectedStop: (() -> Unit)? = null,
+    private val healthProvider: () -> Pair<Long, Boolean> = { 0L to true },
+    private val toolMetadataProvider: () -> Pair<List<Pair<String, Boolean>>, String> = { emptyList<Pair<String, Boolean>>() to "" }
 ) : Disposable {
 
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
@@ -163,6 +167,18 @@ class KtorMcpServer(
 
         routing {
             legacySseRoutes(serverFactory, legacySseTransports, coroutineScope)
+
+            get(McpConstants.HEALTH_ENDPOINT_PATH) {
+                val (agoMs, responsive) = healthProvider()
+                call.respond(mapOf("edtLastHeartbeatAgoMs" to agoMs, "edtResponsive" to responsive))
+            }
+            get(McpConstants.TOOL_METADATA_ENDPOINT_PATH) {
+                val (tools, edtPrefix) = toolMetadataProvider()
+                call.respond(mapOf(
+                    "tools" to tools.map { (name, retryable) -> mapOf("name" to name, "retryable" to retryable) },
+                    "edtErrorPrefix" to edtPrefix
+                ))
+            }
         }
     }
 }

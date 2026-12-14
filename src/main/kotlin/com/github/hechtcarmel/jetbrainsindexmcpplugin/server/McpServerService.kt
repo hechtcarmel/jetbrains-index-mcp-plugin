@@ -2,6 +2,7 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.server
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpBundle
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpConstants
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ErrorMessages
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.ServerStatusListener
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.mcp.McpServerFactory
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.mcp.McpToolDispatcher
@@ -154,7 +155,16 @@ class McpServerService(
             serverFactory = serverFactory,
             legacySseTransports = legacySseTransports,
             coroutineScope = coroutineScope,
-            onUnexpectedStop = { scheduleRestart() }
+            onUnexpectedStop = { scheduleRestart() },
+            healthProvider = {
+                val heartbeat = EdtHeartbeatService.getInstance()
+                val agoMs = heartbeat.msSinceLastHeartbeat()
+                agoMs to (agoMs < EdtHeartbeatService.UNRESPONSIVE_THRESHOLD_MS)
+            },
+            toolMetadataProvider = {
+                val tools = toolRegistry.getAllTools().map { it.name to it.retryable }
+                tools to ErrorMessages.EDT_UNRESPONSIVE_PREFIX
+            }
         )
 
         val startResult = try {
