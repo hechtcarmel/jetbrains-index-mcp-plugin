@@ -2,9 +2,24 @@ package com.github.hechtcarmel.mcpproxy
 
 fun main(args: Array<String>) {
     val config = parseArgs(args)
+    val restarter = IdeRestarter(config)
     val proxy = ProxyServer(config)
+
+    val healthMonitor = HealthMonitor(config) { restarter.triggerRestart() }
+    healthMonitor.start()
+
+    if (config.parentPid != null) {
+        ParentWatcher(config.parentPid, config.parentPollIntervalMs).start()
+    }
+
     proxy.start()
-    Runtime.getRuntime().addShutdownHook(Thread { proxy.close() })
+
+    Runtime.getRuntime().addShutdownHook(Thread {
+        proxy.close()
+        healthMonitor.close()
+        restarter.shutdown()
+    })
+
     Thread.currentThread().join()
 }
 
