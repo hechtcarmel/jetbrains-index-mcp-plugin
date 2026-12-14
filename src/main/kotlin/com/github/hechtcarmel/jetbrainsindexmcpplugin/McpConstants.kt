@@ -30,6 +30,8 @@ object McpConstants {
     const val MCP_ENDPOINT_PATH = "/index-mcp"
     const val SSE_ENDPOINT_PATH = "$MCP_ENDPOINT_PATH/sse"
     const val STREAMABLE_HTTP_ENDPOINT_PATH = "$MCP_ENDPOINT_PATH/streamable-http"
+    const val HEALTH_ENDPOINT_PATH = "$MCP_ENDPOINT_PATH/health"
+    const val TOOL_METADATA_ENDPOINT_PATH = "$MCP_ENDPOINT_PATH/tool-metadata"
     const val SESSION_ID_PARAM = "sessionId"
 
     // JSON-RPC version
