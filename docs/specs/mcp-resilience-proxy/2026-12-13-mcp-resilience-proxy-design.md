@@ -135,6 +135,10 @@ proxy/
     ├── EdtErrorRetryTest.kt
     ├── WriteGuardTest.kt
     ├── HealthMonitorTest.kt
+    ├── DegradedWindowHoldTest.kt
+    ├── StartupGracePeriodTest.kt
+    ├── Port29270CollisionTest.kt
+    ├── ToolMetadataFetchTest.kt
     ├── ParentWatcherTest.kt
     ├── IdeRestarterTest.kt
     ├── CircuitBreakerTest.kt
@@ -144,7 +148,14 @@ proxy/
 plugin (existing)/
 ├── ProxyLauncher.kt            # Spawns and monitors the child process
 ├── ProxySettings.kt            # Settings UI additions
-└── ProxyLifecycleTest.kt       # Integration tests
+├── ProxyLauncherTest.kt        # Child process spawning
+├── ProxyDeathRecoveryTest.kt   # Watchdog proxy restart
+├── PortShiftTest.kt            # Port binding per proxy state
+├── PortShiftSequenceTest.kt    # Enable sequence ordering
+├── SettingsToggleTest.kt       # Enable/disable lifecycle
+├── InstallButtonTest.kt        # Client config port selection
+├── HealthEndpointTest.kt       # /health endpoint integration
+└── ToolMetadataEndpointTest.kt # /tool-metadata endpoint integration
 ```
 
 ### Transport scope
@@ -235,7 +246,7 @@ is passed through unchanged.
 #### Sustained freeze (EDT frozen >120s)
 
 ```
-Proxy health monitor → ide_index_status → edtLastHeartbeatAgoMs > 120000
+Proxy health monitor → GET /index-mcp/health → edtLastHeartbeatAgoMs > 120000
   → Kill parent PID (ProcessHandle.destroyForcibly)
   → Launch IDE via --ide-restart-cmd
   → Proxy exits (parent PID gone)
@@ -290,7 +301,7 @@ get "connection refused" during this window, which is shorter than
 typical client retry intervals.
 
 **Startup grace period and 29270 collision diagnostic:** The proxy waits
-up to 30 s for a successful `ide_index_status` response on port 29270
+up to 30 s for a successful `/index-mcp/health` response on port 29270
 before accepting client connections (startup grace period). If 29270
 remains unavailable beyond 30 s while `parentPid` is alive, the proxy
 concludes this is a port conflict (not a startup delay) and returns a
