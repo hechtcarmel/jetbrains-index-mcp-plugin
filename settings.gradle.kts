@@ -3,3 +3,5 @@ plugins {
 }
 
 rootProject.name = "jetbrains-index-mcp-plugin"
+
+include(":proxy")
