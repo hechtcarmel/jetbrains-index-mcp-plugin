@@ -95,6 +95,17 @@ interface McpTool {
     val inputSchema: ToolSchema
 
     /**
+     * Whether this tool is safe to retry on transient failures.
+     *
+     * Read-only tools (find, search, diagnostics) return `true`.
+     * Write tools (refactor, edit, create) return `false` (the default).
+     * The resilience proxy uses this to decide whether to hold and retry
+     * a request when the IDE is temporarily unavailable.
+     */
+    val retryable: Boolean get() = false
+
+
+    /**
      * Executes the tool with the given arguments.
      *
      * This method is called when an MCP client invokes the tool.

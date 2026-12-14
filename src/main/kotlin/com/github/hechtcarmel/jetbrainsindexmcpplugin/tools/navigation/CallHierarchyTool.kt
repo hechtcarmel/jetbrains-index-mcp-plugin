@@ -2,39 +2,32 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.navigation
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ErrorMessages
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.BuiltInSearchScope
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.BuiltInSearchScopeResolver
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.CallElementData
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.HierarchyPageRequest
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.LanguageHandlerRegistry
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.*
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.javascript.isJsTsElementOrFile
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.javascript.resolveJsTsCallHierarchySeed
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.HierarchyContinuationRegistry
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.HierarchyContinuationRegistry.*
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.SymbolIdRegistry
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.HierarchyContinuationRegistry.CallWork
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.HierarchyContinuationRegistry.CallContinuation
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.HierarchyContinuationRegistry.PendingCallExpansion
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.HierarchyContinuationRegistry.PendingCallNode
-import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.CallElement
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.CallHierarchyResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.withOriginalFileIdentity
-import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
 import com.intellij.psi.SmartPointerManager
 import com.intellij.psi.SmartPsiElementPointer
 import com.intellij.psi.util.PsiModificationTracker
-import java.util.ArrayDeque
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import kotlinx.collections.immutable.toPersistentList
 import kotlinx.collections.immutable.toPersistentSet
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.*
 
 /**
  * Tool for analyzing method call relationships across multiple languages.
@@ -46,6 +39,8 @@ import kotlinx.serialization.json.jsonPrimitive
 class CallHierarchyTool : AbstractMcpTool() {
 
     override val name = "ide_call_hierarchy"
+    override val retryable = true
+
 
     override val description = """
         Build a call hierarchy tree for a method/function. Use to trace execution flow—find what calls this method (callers) or what this method calls (callees).

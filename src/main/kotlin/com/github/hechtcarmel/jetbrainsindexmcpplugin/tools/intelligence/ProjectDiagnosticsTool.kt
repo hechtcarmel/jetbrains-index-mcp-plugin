@@ -22,13 +22,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
-import java.util.UUID
+import kotlinx.serialization.json.*
+import java.util.*
 
 /**
  * MCP tool that analyzes many files — up to the whole project — for code problems, with
@@ -81,6 +76,8 @@ class ProjectDiagnosticsTool : AbstractMcpTool() {
     }
 
     override val name = ToolNames.PROJECT_DIAGNOSTICS
+    override val retryable = true
+
 
     override val description = """
         Analyze many project files, including unopened files, for errors and warnings with fail-closed coverage.
