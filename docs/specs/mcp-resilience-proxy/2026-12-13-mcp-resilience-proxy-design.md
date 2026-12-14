@@ -187,15 +187,27 @@ Client POST → Proxy → Forward fails (connection refused / timeout)
                      → IDE recovers → Forward succeeds → Return to client
 ```
 
-The proxy holds read requests for up to **25 s** before giving up. This
-value is set conservatively below Claude Code's observed 30 s HTTP read
-timeout, so the proxy can always deliver a graceful response before the
-client closes the connection. The invariant must hold: **proxy retry
-deadline < client HTTP timeout**. If the IDE does not recover within
-25 s, the proxy returns an MCP tool error:
-`"IDE temporarily unavailable — recovering. Retry shortly."`
+The proxy holds read requests for up to **25 s** (`--retry-budget`,
+default 25) before giving up. This value is set conservatively below
+Claude Code's observed 30 s HTTP read timeout, so the proxy can always
+deliver a graceful response before the client closes the connection.
+The invariant must hold: **proxy retry deadline < client HTTP timeout**.
+If the IDE does not recover within 25 s, the proxy returns an MCP tool
+error: `"IDE temporarily unavailable — recovering. Retry shortly."`
 This keeps the client's own retry loop alive instead of hard-failing
 the transport.
+
+**Relationship between retry budget and kill threshold:** These are
+independent mechanisms at different levels. The retry budget (25 s) is
+per-request — it bounds how long a single read request is held. The kill
+threshold (120 s) is background — it bounds how long the health monitor
+tolerates a frozen EDT before killing the IDE. During a sustained freeze,
+multiple retry-budget cycles elapse: the first read request is held for
+25 s, gets a graceful error, the client retries, the next request is
+held for 25 s, and so on. Meanwhile, the health monitor independently
+detects the freeze and kills the IDE at 120 s. The retry budget keeps
+individual requests from hanging; the kill threshold handles macro
+recovery.
 
 #### Transient outage — EDT-semantic error (HTTP 200, isError=true)
 
@@ -326,42 +338,50 @@ to avoid racing with legitimate recovery.
 
 ### Write Safety
 
-The proxy parses the JSON-RPC request body to extract `params.name`.
-Tools are classified:
+Tool write/read classification is **owned by the plugin**, not the proxy.
+At startup, `ToolMetadataClient` fetches the classification manifest from
+the internal port:
 
-**Write tools (forward once, never retry):**
-All tools that modify files, project state, IDE state, or lifecycle:
-`ide_refactor_rename`, `ide_move_file`, `ide_edit_member`,
-`ide_replace_member`, `ide_insert_member`, `ide_replace_text_in_file`,
-`ide_create_file`, `ide_change_signature`, `ide_refactor_safe_delete`,
-`ide_convert_java_to_kotlin`, `ide_optimize_imports`, `ide_reformat_code`,
-`ide_structural_search_replace`, `ide_rename_module`, `ide_import_modules`,
-`ide_create_module`, `ide_open_workspace`, `ide_open_project`,
-`ide_close_project`, `ide_restart`, `ide_install_plugin`,
-`ide_reload_project`, `ide_link_build_system`,
-`ide_build_project`, `ide_run_tests`,
-`ide_enroll_all_projects`, `ide_release_all_projects`,
-`ide_release_project`, `ide_set_all_project_modes`, `ide_set_project_mode`,
-`ide_set_lifecycle_log_file`, `ide_set_power_save_mode`, `ide_open_file`.
+```
+GET /index-mcp/tool-metadata
+→ {"tools": [{"name": "ide_find_references", "retryable": true}, ...]}
+```
 
-**Read tools (safe to retry):**
-`ide_find_references`, `ide_find_definition`, `ide_find_class`,
-`ide_find_file`, `ide_find_symbol`, `ide_search_text`, `ide_index_status`,
-`ide_diagnostics`, `ide_project_diagnostics`, `ide_type_hierarchy`,
-`ide_call_hierarchy`, `ide_find_implementations`, `ide_find_super_methods`,
-`ide_file_structure`, `ide_read_file`, `ide_get_active_file`,
-`ide_list_tests`, `ide_symbol_info`, `ide_project_status`,
-`ide_get_project_modes`, `ide_lifecycle_log`, `ide_sync_files`.
+This endpoint is added to `KtorMcpServer.kt`. It reads from `ToolRegistry`
+where each tool declares its `retryable` flag in the tool descriptor. The
+proxy retries this fetch (5s backoff) until the IDE is ready. `WriteGuard`
+loads the manifest and uses it for routing decisions.
 
-Note: `ide_project_diagnostics` is a read-only long-poll (like
-`ide_diagnostics`) and is correctly classified as retryable. The
-long-poll tools `ide_build_project` and `ide_run_tests` are write tools
-because they trigger side effects (compilation, test execution); retrying
-them would launch duplicate runs.
+This eliminates the dual-ownership problem: when the plugin adds a new
+tool, it declares its `retryable` flag in the tool descriptor, and the
+proxy picks it up automatically without a proxy-side update. The proxy
+jar contains no hardcoded tool lists.
 
-The classification is exhaustive for all tools registered in the current
-codebase. When new tools are added to the plugin, they default to
-**write** (safe default — no retry) until this classification is updated.
+Unknown tools default to **write** (no-retry) — the safety policy.
+
+**Classification rationale (illustrative — the manifest is the authority):**
+
+Retryable (read) tools: `ide_find_references`, `ide_find_definition`,
+`ide_find_class`, `ide_find_file`, `ide_find_symbol`, `ide_search_text`,
+`ide_index_status`, `ide_diagnostics`, `ide_project_diagnostics`,
+`ide_type_hierarchy`, `ide_call_hierarchy`, `ide_find_implementations`,
+`ide_find_super_methods`, `ide_file_structure`, `ide_read_file`,
+`ide_get_active_file`, `ide_list_tests`, `ide_symbol_info`,
+`ide_project_status`, `ide_get_project_modes`, `ide_lifecycle_log`,
+`ide_sync_files`.
+
+Non-retryable (write) tools: everything else. This includes all
+refactoring and editing tools, file and project creation, lifecycle
+mutations (`ide_enroll_all_projects`, `ide_set_project_mode`,
+`ide_release_project`, `ide_release_all_projects`, `ide_set_all_project_modes`,
+`ide_set_lifecycle_log_file`, `ide_set_power_save_mode`), build triggers
+(`ide_build_project`, `ide_run_tests`), IDE management (`ide_install_plugin`,
+`ide_restart`, `ide_open_file`), and workspace operations (`ide_open_project`,
+`ide_open_workspace`, `ide_close_project`).
+
+Note: `ide_build_project` and `ide_run_tests` are non-retryable because
+retrying them launches duplicate builds or test runs. `ide_project_diagnostics`
+is retryable because it reads without side effects.
 
 ### Process Lifecycle
 
@@ -374,7 +394,8 @@ codebase. When new tools are added to the plugin, they default to
   --target 29270 \
   --parent-pid <ide-pid> \
   --ide-restart-cmd <captured-launch-command> \
-  --kill-threshold 120
+  --kill-threshold 120 \
+  --retry-budget 25
 ```
 
 The JBR path is `System.getProperty("java.home")` at spawn time.
@@ -394,19 +415,34 @@ condition uses `.isAlive()` not `.isPresent()`:
 This correctly handles zombie processes on Unix where the PID remains in
 the process table after exit but `isAlive()` returns `false`.
 
-**Kill + relaunch:** When the heartbeat exceeds the kill threshold:
+**Kill + relaunch with circuit breaker:** When the heartbeat exceeds
+the kill threshold:
 1. **Immediately** cancel all held read requests and return MCP tool
    errors (`"IDE frozen — restarting. Retry in ~30 s."`). Do not wait
    for the next ParentWatcher poll cycle. This ensures held requests
    are not silently dropped during the up-to-5 s poll gap.
-2. `ProcessHandle.of(parentPid).ifPresent { it.destroyForcibly() }`.
+2. If `restartCount >= 3`, emit a notification
+   (`"IDE restart loop detected — proxy giving up after 3 attempts"`)
+   and exit with code 1. This prevents kill loops when the IDE crashes
+   on startup (OOM, corrupted workspace, broken plugin).
+3. `ProcessHandle.of(parentPid).ifPresent { it.destroyForcibly() }`.
    The `ifPresent` guard handles the race where the IDE exits in the
    instant between the kill decision and the kill call.
-3. Execute `--ide-restart-cmd` via `ProcessBuilder`
-4. Exit with code 0 (parent PID gone triggers normal exit)
+4. Wait `backoff[restartCount]` ms (5s, 15s, 30s — matching
+   `McpServerService.RESTART_BACKOFF_MS`) before relaunching.
+5. Execute `--ide-restart-cmd` via `ProcessBuilder`.
+6. Increment `restartCount`.
+7. Exit with code 0 (parent PID gone triggers normal exit).
 
 The new IDE instance starts, the plugin initializes, and
-`ProxyLauncher.start()` spawns a fresh proxy.
+`ProxyLauncher.start()` spawns a fresh proxy (with a fresh restart count).
+
+**Thread pool isolation for IdeRestarter:** `IdeRestarter` runs on a
+dedicated single-thread executor, separate from Ktor's worker pool. A
+Ktor deadlock cannot block the kill decision — the restart path remains
+responsive even if all Ktor workers are hung. `HealthMonitor` posts kill
+requests to this executor; Ktor worker threads never participate in the
+kill/relaunch path.
 
 **Proxy crash recovery:** If the proxy process dies while the IDE is
 still running (OOM, unhandled exception), `ProxyLauncher` detects this
@@ -463,13 +499,13 @@ Added to Settings → Tools → Index MCP Server:
 - **Watchdog (`McpServerService`):** The existing in-process watchdog
   restarts the Ktor server when it stops unexpectedly, and also monitors
   the proxy process for unexpected death (see Proxy crash recovery above).
-- **Fail-fast gate (`McpToolDispatcher`):** Returns immediate errors
-  when EDT is unresponsive for >90s. With the proxy, these errors are
-  caught and can trigger the proxy's retry/kill logic instead of
-  reaching the client. When `ide_index_status` itself hits this gate,
-  the proxy treats the tool error as a Degraded state signal. During
-  the degraded window (90–120 s), the proxy holds read requests rather
-  than delivering gate errors to the client.
+- **Fail-fast gate (`McpToolDispatcher`):** Returns `CallToolResult.error`
+  (HTTP 200, `isError=true`) when the EDT is unresponsive for >90s.
+  `ResponseInspector` detects this pattern in the proxy and holds read
+  requests for retry rather than passing the error to the client. Write
+  tools receive the error immediately (no retry). The dedicated
+  `/index-mcp/health` endpoint bypasses the fail-fast gate entirely —
+  health data is always available even when tool calls are blocked.
 - **Long-poll tools** (`ide_build_project`, `ide_run_tests`,
   `ide_project_diagnostics`, `ide_open_project`, `ide_open_workspace`):
   These execute synchronously to completion — they block the HTTP
@@ -496,12 +532,15 @@ Added to Settings → Tools → Index MCP Server:
 | `ProxyForwardingTest` | Requests forwarded to mock backend, response returned to client |
 | `RetryOnDisconnectTest` | Mock backend goes down, proxy holds read request, backend comes back, request succeeds |
 | `WriteGuardTest` | Write tool timeout returns error without retry; read tool retries |
-| `HealthMonitorTest` | Parses `ide_index_status` JSON for healthy/frozen states; detects tool-error escalation to Frozen after 30 s |
+| `HealthMonitorTest` | Parses `/health` JSON for healthy/frozen/degraded states |
+| `EdtErrorRetryTest` | Mock returns HTTP 200 isError=true with EDT pattern; read tool held and retried; write tool passes error through |
 | `DegradedWindowHoldTest` | Proxy holds reads and fails writes when health poll returns degraded state |
 | `StartupGracePeriodTest` | Proxy waits 30 s before accepting clients when 29270 is unavailable at start |
 | `Port29270CollisionTest` | After 30 s of 29270 refused with live parentPid, proxy returns diagnostic error |
+| `CircuitBreakerTest` | After 3 restarts, proxy exits with code 1 instead of relaunching |
+| `ToolMetadataFetchTest` | Proxy fetches classification manifest at startup; retries on failure; unknown tool defaults to write |
 | `ParentWatcherTest` | Proxy exits when monitored PID disappears |
-| `IdeRestarterTest` | Verifies kill command and launch command execution |
+| `IdeRestarterTest` | Verifies kill command and launch command execution; runs on dedicated thread separate from Ktor |
 | `TimeoutBudgetTest` | Proxy responds within configured budget even when backend is slow |
 | `UnknownToolDefaultsToWriteTest` | Unrecognized tool name gets write (no-retry) semantics |
 
@@ -509,11 +548,14 @@ Added to Settings → Tools → Index MCP Server:
 
 | Test | What it verifies |
 |------|-----------------|
-| `ProxyLauncherTest` | Child process spawned with correct arguments, correct JBR path |
+| `ProxyLauncherTest` | Child process spawned with correct arguments, correct JBR path; Process reference stored |
+| `ProxyDeathRecoveryTest` | Proxy exits abnormally; watchdog detects within 30s and relaunches |
 | `PortShiftTest` | Ktor binds to internal port when proxy enabled, well-known port when disabled |
 | `PortShiftSequenceTest` | startServer(29270) completes before stopServer(29170) before ProxyLauncher.start() |
 | `SettingsToggleTest` | Enabling proxy shifts port and spawns process; disabling calls stop() and proxy exits before Ktor rebinds 29170 |
 | `InstallButtonTest` | "Install on Coding Agents" uses proxy port when enabled |
+| `HealthEndpointTest` | `/index-mcp/health` returns heartbeat data, bypasses dispatcher even when EDT is frozen |
+| `ToolMetadataEndpointTest` | `/index-mcp/tool-metadata` returns classification manifest from ToolRegistry |
 
 ### Manual testing protocol
 
@@ -543,9 +585,12 @@ Added to Settings → Tools → Index MCP Server:
 |------|-----------|
 | Extra HTTP hop adds latency | Loopback-only, measured in sub-ms. Negligible vs tool execution time. |
 | Proxy itself crashes | In-process watchdog in `McpServerService` detects within 30s and relaunches the proxy automatically. |
-| Write tool retry causes corruption | Write guard: forward once, never retry. Unknown tools default to write semantics. |
+| Write tool retry causes corruption | Write guard: forward once, never retry. Unknown tools default to write semantics. Classification owned by plugin via metadata endpoint — no dual-maintenance. |
 | Kill threshold too aggressive | 120s is 30s above the fail-fast gate's 90s threshold. Conservative. Configurable via `--kill-threshold`. |
-| Port +100 collides | Unlikely on loopback. Could add a setting if it becomes an issue. |
+| Restart loop on broken IDE | Circuit breaker: max 3 restarts with exponential backoff (5s, 15s, 30s). Gives up and exits with code 1 after third failure. |
+| HealthMonitor competing with tool calls | Dedicated `/index-mcp/health` endpoint bypasses `McpToolDispatcher`. Health checks never contend for dispatcher resources. |
+| IdeRestarter blocked by Ktor deadlock | Dedicated single-thread executor for `IdeRestarter`, isolated from Ktor worker pool. |
+| Port +100 collides | Internal ports (29270–29299) do not overlap with any IDE's default port (29170–29199). |
 | SSE clients broken by proxy enable | SSE limitation documented in settings UI. SSE is a legacy transport; primary clients use Streamable HTTP. |
 | Same-product multi-instance port conflict | Second instance's proxy fails to bind, falls back to direct mode with user notification. |
 
