@@ -228,8 +228,22 @@ synchronously. Ktor sends this as HTTP 200 with `isError=true`. The proxy
 receives a successful HTTP response — transport retry does not trigger.
 
 `ResponseInspector` inspects every response body. If `isError=true` and
-the error text matches the prefix `"IDE UI thread has been unresponsive for"`,
-the proxy applies the same read/write routing logic as for transport failures:
+the error text matches the prefix defined by
+`ErrorMessages.EDT_UNRESPONSIVE_PREFIX` (`"IDE UI thread has been
+unresponsive for"`), the proxy applies the same read/write routing logic
+as for transport failures:
+
+**Cross-process stability guard:** The prefix is extracted to a named
+constant `ErrorMessages.EDT_UNRESPONSIVE_PREFIX` in the plugin's
+`constants` package. The proxy hardcodes the same string (it cannot
+import from the plugin jar — no IntelliJ Platform dependencies). To
+prevent silent divergence, the plugin's test suite includes
+`EdtGateMessageStabilityTest`, which asserts that
+`McpToolDispatcher.callInEpoch`'s EDT error message starts with
+`ErrorMessages.EDT_UNRESPONSIVE_PREFIX`. Any change to the message
+wording breaks this test, alerting the developer to update the proxy's
+copy in `ResponseInspector`. The proxy's `EdtErrorRetryTest` verifies
+its own constant matches the expected prefix.
 
 ```
 Client POST → Proxy → Forward → HTTP 200 response received
@@ -418,6 +432,19 @@ string. This correctly handles Toolbox installations, EAP builds, and
 non-standard install paths. The command and arguments are joined and
 passed as `--ide-restart-cmd`.
 
+**Restart command unavailable:** `ProcessHandle.Info.command()` returns
+`Optional<String>` and may be empty on some platforms (Linux with
+`hidepid=2` on `/proc`, certain container runtimes, JVMs that don't
+support `ProcessHandle.Info`). When `command()` returns empty,
+`ProxyLauncher` starts the proxy **without** `--ide-restart-cmd` and
+displays a notification: "Resilience proxy running in buffering-only
+mode — IDE restart capability unavailable (could not capture launch
+command)." The proxy still provides connection resilience (hold-and-
+retry for reads, fail-fast for writes) but skips the kill+relaunch
+path. When the health monitor detects a frozen IDE (>120 s), it logs
+the freeze but does not kill — the user must restart the IDE manually.
+This is strictly better than not running the proxy at all.
+
 `ProxyLauncher` stores the returned `Process` reference.
 
 **Run:** Proxy polls `ProcessHandle.of(parentPid)` every 5 s. Exit
@@ -519,17 +546,36 @@ Added to Settings → Tools → Index MCP Server:
   health data is always available even when tool calls are blocked.
 - **Long-poll tools** (`ide_build_project`, `ide_run_tests`,
   `ide_project_diagnostics`, `ide_open_project`, `ide_open_workspace`):
-  These execute synchronously to completion — they block the HTTP
-  connection until done and do **not** return an async operation ID.
-  When the IDE is killed mid-execution, the proxy's kill flow step 1
-  ("immediately cancel all held requests") covers these: the proxy
-  returns `"IDE frozen — restarting. Retry in ~30 s."` on the open
-  HTTP connection before killing the IDE. The client can retry the
-  full operation from scratch against the new IDE.
-  Note: `ide_build_project` and `ide_run_tests` are classified as write
-  tools (no retry by proxy) since retrying them would launch duplicate
-  builds or test runs. `ide_project_diagnostics` is a read tool
-  (retryable) since it reads without side effects.
+  These tools use a poll-ID pattern (issue #277): each call blocks for
+  at most `waitSeconds` (default 45 s, max 55 s via `LongPoll`). If the
+  operation hasn't completed when the wait budget expires, the tool
+  returns an in-progress result with an operation ID (`buildId` /
+  `runId`). The client re-calls the same tool with that ID to continue
+  waiting. `ActiveBuildRegistry` and `ActiveTestRunRegistry` track
+  in-flight operations across MCP calls within the IDE process.
+
+  **Impact of IDE kill on poll IDs:** When the HealthMonitor kills the
+  IDE, these registries are destroyed. If the client holds a stale
+  `buildId` or `runId` and polls the new IDE, the tool returns a
+  recoverable error: `"No active build with id '...'. ... or the IDE
+  was restarted. Start a new build by omitting buildId."` (and
+  equivalently for `runId`). The error message is self-explanatory —
+  the LLM client can retry the full operation from scratch. No proxy
+  intervention is needed for stale-ID recovery: the new IDE handles it
+  gracefully.
+
+  **Proxy behaviour during kill flow:** Step 1 of the kill flow
+  ("immediately cancel all held requests") covers any in-progress
+  long-poll call that is currently blocking on the proxy's HTTP
+  connection. The proxy returns `"IDE frozen — restarting. Retry in
+  ~30 s."` on the open connection before killing the IDE.
+
+  **Write guard classification:** `ide_build_project` and
+  `ide_run_tests` are non-retryable (write) because retrying them
+  launches duplicate builds or test runs. Poll calls (re-calls with
+  `buildId`/`runId`) are also non-retryable: retrying a poll against a
+  dead registry is harmless but pointless. `ide_project_diagnostics` is
+  retryable (read) since it reads without side effects.
 - **"Install on Coding Agents" button:** When proxy is enabled,
   configures the well-known port (proxy port). When disabled,
   configures the IDE's direct port. No change to client config format.
@@ -544,7 +590,8 @@ Added to Settings → Tools → Index MCP Server:
 | `RetryOnDisconnectTest` | Mock backend goes down, proxy holds read request, backend comes back, request succeeds |
 | `WriteGuardTest` | Write tool timeout returns error without retry; read tool retries |
 | `HealthMonitorTest` | Parses `/health` JSON for healthy/frozen/degraded states |
-| `EdtErrorRetryTest` | Mock returns HTTP 200 isError=true with EDT pattern; read tool held and retried; write tool passes error through |
+| `EdtErrorRetryTest` | Mock returns HTTP 200 isError=true with EDT pattern; read tool held and retried; write tool passes error through; proxy constant matches expected prefix |
+| `BufferingOnlyModeTest` | Proxy started without `--ide-restart-cmd` skips kill+relaunch on frozen IDE; still holds reads and fails writes |
 | `DegradedWindowHoldTest` | Proxy holds reads and fails writes when health poll returns degraded state |
 | `StartupGracePeriodTest` | Proxy waits 30 s before accepting clients when 29270 is unavailable at start |
 | `Port29270CollisionTest` | After 30 s of 29270 refused with live parentPid, proxy returns diagnostic error |
@@ -567,6 +614,8 @@ Added to Settings → Tools → Index MCP Server:
 | `InstallButtonTest` | "Install on Coding Agents" uses proxy port when enabled |
 | `HealthEndpointTest` | `/index-mcp/health` returns heartbeat data, bypasses dispatcher even when EDT is frozen |
 | `ToolMetadataEndpointTest` | `/index-mcp/tool-metadata` returns classification manifest from ToolRegistry |
+| `EdtGateMessageStabilityTest` | Asserts `McpToolDispatcher`'s EDT error message starts with `ErrorMessages.EDT_UNRESPONSIVE_PREFIX` — guards against silent proxy breakage |
+| `RestartCommandUnavailableTest` | When `ProcessHandle.Info.command()` returns empty, proxy starts without `--ide-restart-cmd`; notification shown |
 
 ### Manual testing protocol
 
