@@ -120,7 +120,7 @@ class McpToolDispatcher @JvmOverloads constructor(
         val unresponsiveMs = edtUnresponsiveDurationMs()
         if (unresponsiveMs != null) {
             return CallToolResult.error(
-                "IDE UI thread has been unresponsive for ${unresponsiveMs / 1000}s — " +
+                "${ErrorMessages.EDT_UNRESPONSIVE_PREFIX} ${unresponsiveMs / 1000}s — " +
                     "tool calls requiring the IDE are unavailable. Consider restarting the IDE."
             )
         }

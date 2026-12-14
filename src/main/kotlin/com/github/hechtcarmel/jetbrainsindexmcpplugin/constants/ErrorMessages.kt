@@ -3,6 +3,9 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.constants
 fun String.toArgumentFailure(): Result<Nothing> = Result.failure(IllegalArgumentException(this))
 
 object ErrorMessages {
+    // EDT responsiveness
+    const val EDT_UNRESPONSIVE_PREFIX = "IDE UI thread has been unresponsive for"
+
     // Parameter validation errors
     fun missingRequiredParam(param: String) = "Missing required parameter: $param"
 

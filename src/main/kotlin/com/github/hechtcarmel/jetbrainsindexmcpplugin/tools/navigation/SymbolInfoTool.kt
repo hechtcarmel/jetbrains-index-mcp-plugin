@@ -7,11 +7,7 @@ import com.github.hechtcarmel.jetbrainsindexmcpplugin.handlers.OptimizedSymbolSe
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.SymbolInfoResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.ResolvedSignature
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.PsiSourcePosition
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.PsiUtils
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.SymbolDocumentation
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.SymbolSignatureResolver
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.*
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiNamedElement
@@ -40,6 +36,8 @@ class SymbolInfoTool : AbstractMcpTool() {
     }
 
     override val name = ToolNames.SYMBOL_INFO
+    override val retryable = true
+
 
     override val description = """
         Get the resolved signature and documentation of the symbol at a position, without reading the file. Use before changing a call site, picking an overload, or checking what a parameter actually accepts.
