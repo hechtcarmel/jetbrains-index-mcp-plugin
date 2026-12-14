@@ -16,6 +16,9 @@ import java.io.Closeable
 class ProxyServer(private val config: ProxyConfig) : Closeable {
 
     private val forwarder = RequestForwarder(config.targetHost, config.targetPort)
+    private val metadataClient = ToolMetadataClient(config.targetHost, config.targetPort)
+    private val writeGuard = WriteGuard(metadataClient)
+    private val responseInspector = ResponseInspector(metadataClient)
 
     private val server = embeddedServer(CIO, port = config.listenPort, host = config.listenHost) {
         install(ContentNegotiation) { json() }
@@ -25,24 +28,36 @@ class ProxyServer(private val config: ProxyConfig) : Closeable {
                 val body = call.receiveText()
                 val headers = call.request.headers.entries()
                     .associate { (k, v) -> k to v.first() }
+                val retryable = writeGuard.isRetryable(body)
+                val deadline = System.currentTimeMillis() + config.retryBudgetMs
 
-                val result = forwarder.forward("/index-mcp/streamable-http", body, headers)
-                when (result) {
-                    is ForwardResult.Success -> {
-                        call.respondText(
-                            result.body,
-                            ContentType.Application.Json,
-                            HttpStatusCode.fromValue(result.statusCode)
-                        )
-                    }
-                    is ForwardResult.ConnectionFailed -> {
-                        call.respondText(
-                            errorResponse("IDE temporarily unavailable — recovering. Retry shortly."),
-                            ContentType.Application.Json,
-                            HttpStatusCode.OK
-                        )
+                while (System.currentTimeMillis() < deadline) {
+                    val result = forwarder.forward("/index-mcp/streamable-http", body, headers)
+
+                    when {
+                        result is ForwardResult.Success && !responseInspector.isEdtError(result.body) -> {
+                            call.respondText(result.body, ContentType.Application.Json, HttpStatusCode.fromValue(result.statusCode))
+                            return@post
+                        }
+                        result is ForwardResult.Success && responseInspector.isEdtError(result.body) && !retryable -> {
+                            call.respondText(result.body, ContentType.Application.Json, HttpStatusCode.OK)
+                            return@post
+                        }
+                        result is ForwardResult.ConnectionFailed && !retryable -> {
+                            call.respondText(errorResponse("IDE unavailable — write tool not retried."), ContentType.Application.Json, HttpStatusCode.OK)
+                            return@post
+                        }
+                        else -> {
+                            kotlinx.coroutines.delay(2000)
+                        }
                     }
                 }
+
+                call.respondText(
+                    errorResponse("IDE temporarily unavailable — recovering. Retry shortly."),
+                    ContentType.Application.Json,
+                    HttpStatusCode.OK
+                )
             }
         }
     }
@@ -52,11 +67,13 @@ class ProxyServer(private val config: ProxyConfig) : Closeable {
         private set
 
     fun start() {
+        kotlinx.coroutines.runBlocking { metadataClient.fetch() }
         server.start(wait = false)
         resolvedPort = kotlinx.coroutines.runBlocking { server.engine.resolvedConnectors().first().port }
     }
 
     override fun close() {
+        metadataClient.close()
         forwarder.close()
         server.stop(1000, 2000)
     }
