@@ -104,7 +104,7 @@ dependencies {
     // IntelliJ Platform Gradle Plugin Dependencies Extension - read more: https://plugins.jetbrains.com/docs/intellij/tools-intellij-platform-gradle-plugin-dependencies-extension.html
     intellijPlatform {
         pluginVerifier()
-        
+
         intellijIdea(providers.gradleProperty("platformVersion"))
 
         // Plugin Dependencies. Uses `platformBundledPlugins` property from the gradle.properties file for bundled IntelliJ Platform plugins.
@@ -294,5 +294,14 @@ tasks {
 //        jvmArgs("-Xmx20g", "-Xms1g")
 //    }
 
-
+    // Copy the proxy shadow jar into the plugin sandbox so ProxyLauncher can find it.
+    // The jar is a standalone executable — it must NOT be on the plugin's classpath
+    // (it bundles its own Ktor). It sits in lib/ alongside the plugin jars but is only
+    // ever launched via ProcessBuilder.
+    named<org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask>("prepareSandbox") {
+        dependsOn(":proxy:shadowJar")
+        from(project(":proxy").layout.buildDirectory.file("libs/proxy-all.jar")) {
+            into("${pluginName.get()}/lib")
+        }
+    }
 }
