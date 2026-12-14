@@ -14,7 +14,7 @@ import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.modelcontextprotocol.kotlin.sdk.server.mcpStatelessStreamableHttp
@@ -170,14 +170,20 @@ class KtorMcpServer(
 
             get(McpConstants.HEALTH_ENDPOINT_PATH) {
                 val (agoMs, responsive) = healthProvider()
-                call.respond(mapOf("edtLastHeartbeatAgoMs" to agoMs, "edtResponsive" to responsive))
+                call.respondText(
+                    """{"edtLastHeartbeatAgoMs":$agoMs,"edtResponsive":$responsive}""",
+                    io.ktor.http.ContentType.Application.Json
+                )
             }
             get(McpConstants.TOOL_METADATA_ENDPOINT_PATH) {
                 val (tools, edtPrefix) = toolMetadataProvider()
-                call.respond(mapOf(
-                    "tools" to tools.map { (name, retryable) -> mapOf("name" to name, "retryable" to retryable) },
-                    "edtErrorPrefix" to edtPrefix
-                ))
+                val toolsJson = tools.joinToString(",") { (name, retryable) ->
+                    """{"name":"$name","retryable":$retryable}"""
+                }
+                call.respondText(
+                    """{"tools":[$toolsJson],"edtErrorPrefix":"$edtPrefix"}""",
+                    io.ktor.http.ContentType.Application.Json
+                )
             }
         }
     }
