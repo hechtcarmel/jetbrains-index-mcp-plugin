@@ -301,7 +301,7 @@ tasks {
     named<org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask>("prepareSandbox") {
         dependsOn(":proxy:shadowJar")
         from(project(":proxy").layout.buildDirectory.file("libs/proxy-all.jar")) {
-            into("${pluginName.get()}/lib")
+            into("${pluginName.get()}/proxy")
         }
     }
 }

@@ -71,7 +71,7 @@ class McpServerService(
     @Volatile private var isShuttingDown = false
     @Volatile private var restartAttempts = 0
     private val watchdogAlarm = Alarm(Alarm.ThreadToUse.POOLED_THREAD, this)
-    @Volatile private var proxyLauncher: ProxyLauncher? = null
+    @Volatile private var proxyLauncher: Any? = null
 
     companion object {
         private val LOG = logger<McpServerService>()
@@ -391,13 +391,13 @@ class McpServerService(
         if (isShuttingDown) return
         watchdogAlarm.addRequest({
             if (!isShuttingDown && isInitialized) {
-                val proxyDead = proxyLauncher?.let { launcher ->
+                val launcher = proxyLauncher as? ProxyLauncher
+                val proxyDead = launcher != null &&
                     ProxySettings.isEnabled() && !launcher.isAlive() && !launcher.intentionallyStopped
-                } ?: false
 
                 if (proxyDead) {
                     LOG.warn("watchdog: Proxy process died — relaunching")
-                    proxyLauncher?.start()
+                    launcher?.start()
                 }
 
                 if (!isServerRunning()) {
