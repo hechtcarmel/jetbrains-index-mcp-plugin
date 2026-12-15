@@ -6,6 +6,7 @@ import com.github.hechtcarmel.jetbrainsindexmcpplugin.lifecycle.ProjectModeServi
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.McpServerService
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.transport.KtorMcpServer
 import com.intellij.icons.AllIcons
+import com.intellij.openapi.ui.Messages
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
@@ -432,10 +433,39 @@ class McpSettingsConfigurable internal constructor(
         settings.minimumOpenProjects = minimumOpenProjectsSpinner?.value as? Int ?: 4
 
         val proxyWasEnabled = settings.proxyEnabled
-        settings.state.proxyEnabled = proxyEnabledCheckBox?.isSelected ?: false
+        var proxyNowEnabled = proxyEnabledCheckBox?.isSelected ?: false
 
-        if (newHost != oldHost || newPort != oldPort) {
-            restartServer(newHost, newPort)
+        if (proxyNowEnabled && !proxyWasEnabled) {
+            val confirmed = Messages.showYesNoDialog(
+                "The MCP Resilience Proxy runs a background process that buffers requests " +
+                    "during IDE outages.\n\n" +
+                    "The MCP server will move to port ${newPort + 100} (internal) while the " +
+                    "proxy listens on port $newPort.\n\n" +
+                    "Enable the proxy?",
+                "Enable MCP Resilience Proxy",
+                Messages.getQuestionIcon()
+            )
+            if (confirmed != Messages.YES) {
+                proxyNowEnabled = false
+                proxyEnabledCheckBox?.isSelected = false
+            }
+        }
+
+        settings.state.proxyEnabled = proxyNowEnabled
+
+        if (proxyNowEnabled != proxyWasEnabled) {
+            ApplicationManager.getApplication().executeOnPooledThread {
+                val mcpService = McpServerService.getInstance()
+                if (!mcpService.isInitialized) return@executeOnPooledThread
+                if (proxyNowEnabled) {
+                    mcpService.enableProxy()
+                } else {
+                    mcpService.disableProxy()
+                }
+            }
+        } else if (newHost != oldHost || newPort != oldPort) {
+            val effectivePort = if (proxyNowEnabled) newPort + 100 else newPort
+            restartServer(newHost, effectivePort)
         }
     }
 

@@ -374,7 +374,7 @@ class McpServerService(
         watchdogAlarm.addRequest({
             if (!isShuttingDown) {
                 val settings = McpSettings.getInstance()
-                val result = startServer(settings.serverHost, settings.serverPort)
+                val result = startServer(settings.serverHost, ProxySettings.effectiveIdePort())
                 if (result is KtorMcpServer.StartResult.Success) {
                     restartAttempts = 0
                     LOG.info("watchdog: MCP Server restarted successfully")
@@ -410,10 +410,42 @@ class McpServerService(
         }, WATCHDOG_INTERVAL_MS.toLong())
     }
 
+    fun enableProxy() {
+        val settings = McpSettings.getInstance()
+        val host = settings.serverHost
+        val idePort = settings.serverPort + 100
+
+        LOG.info("Enabling proxy: restarting server on internal port $idePort")
+        startServer(host, idePort)
+
+        val launcher = ProxyLauncher()
+        proxyLauncher = launcher
+        launcher.start()
+        LOG.info("Proxy process started")
+    }
+
+    fun disableProxy() {
+        val launcher = proxyLauncher as? ProxyLauncher
+        if (launcher != null) {
+            LOG.info("Disabling proxy: stopping proxy process")
+            launcher.stop()
+            proxyLauncher = null
+        }
+
+        val settings = McpSettings.getInstance()
+        val host = settings.serverHost
+        val port = settings.serverPort
+
+        LOG.info("Restarting server on well-known port $port")
+        startServer(host, port)
+    }
+
     override fun dispose() {
         LOG.info("Disposing MCP Server Service")
         isShuttingDown = true
         watchdogAlarm.cancelAllRequests()
+        (proxyLauncher as? ProxyLauncher)?.stop()
+        proxyLauncher = null
         stopServer()
     }
 }
