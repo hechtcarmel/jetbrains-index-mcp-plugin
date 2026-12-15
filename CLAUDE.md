@@ -100,6 +100,7 @@ src/
 │   │   │   ├── JavaSignatureExtractor.kt # FQN-resolved signatures from Java PSI
 │   │   │   ├── SymbolDocumentation.kt # Quick-doc / doc-comment text as plain text
 │   │   │   └── ThreadingUtils.kt      # Threading utilities
+│   │   ├── proxy/                      # ProxyLauncher, ProxySettings (child process management)
 │   │   └── ui/                        # Tool window UI
 │   └── resources/
 │       ├── META-INF/
@@ -228,6 +229,17 @@ Note: Server name and port are IDE-specific. Use the "Install on Coding Agents" 
 | DataGrip | `datagrip-index` | 29179 |
 | Aqua | `aqua-index` | 29180 |
 | DataSpell | `dataspell-index` | 29181 |
+
+**Resilience Proxy (Opt-In):** An opt-in child process that sits between MCP clients and the
+IDE server, absorbing transient outages. When enabled (Settings → Tools → Index MCP Server →
+Enable MCP Resilience Proxy), the IDE server shifts to `port+100` and the proxy takes the
+well-known port. Read-only tools are retried; write tools fail immediately. The proxy monitors
+`/index-mcp/health` and can kill+relaunch a frozen IDE (circuit breaker: max 3 restarts).
+
+Key files:
+- `proxy/` — standalone Gradle subproject producing a shadow jar
+- `src/main/kotlin/.../proxy/ProxyLauncher.kt` — child process management
+- `src/main/kotlin/.../proxy/ProxySettings.kt` — port shifting logic
 
 ## Development Guidelines
 
