@@ -464,8 +464,11 @@ class McpSettingsConfigurable internal constructor(
             }
         }
 
+        val restartWasEnabled = settings.proxyRestartEnabled
+        val restartNowEnabled = proxyRestartCheckBox?.isSelected ?: false
+
         settings.state.proxyEnabled = proxyNowEnabled
-        settings.state.proxyRestartEnabled = proxyRestartCheckBox?.isSelected ?: false
+        settings.state.proxyRestartEnabled = restartNowEnabled
 
         if (proxyNowEnabled != proxyWasEnabled) {
             ApplicationManager.getApplication().executeOnPooledThread {
@@ -476,6 +479,12 @@ class McpSettingsConfigurable internal constructor(
                 } else {
                     mcpService.disableProxy()
                 }
+            }
+        } else if (proxyNowEnabled && restartNowEnabled != restartWasEnabled) {
+            ApplicationManager.getApplication().executeOnPooledThread {
+                val mcpService = McpServerService.getInstance()
+                if (!mcpService.isInitialized) return@executeOnPooledThread
+                mcpService.restartProxy()
             }
         } else if (newHost != oldHost || newPort != oldPort) {
             val effectivePort = if (proxyNowEnabled) newPort + 100 else newPort

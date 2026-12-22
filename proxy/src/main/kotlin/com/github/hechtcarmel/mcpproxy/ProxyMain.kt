@@ -29,7 +29,7 @@ internal fun parseArgs(args: Array<String>): ProxyConfig {
     var parentPid: Long? = null
     var ideRestartCmd: String? = null
     var killThreshold = 120_000L
-    var retryBudget = 25_000L
+    var retryBudget = 40_000L
 
     var i = 0
     while (i < args.size) {

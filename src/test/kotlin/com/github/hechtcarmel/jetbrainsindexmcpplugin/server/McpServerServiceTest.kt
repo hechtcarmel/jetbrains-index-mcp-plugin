@@ -105,5 +105,28 @@ class McpServerServiceTest : BasePlatformTestCase() {
         }
     }
 
+    fun testRestartProxyCreatesNewLauncher() {
+        service = McpServerService(testScope)
+        service!!.initialize()
+
+        service!!.enableProxy()
+        val firstLauncher = service!!.getProxyLauncherForTest()
+        assertNotNull("enableProxy must create a launcher", firstLauncher)
+
+        service!!.restartProxy()
+        val secondLauncher = service!!.getProxyLauncherForTest()
+        assertNotNull("restartProxy must create a new launcher", secondLauncher)
+        assertNotSame("restartProxy must replace the launcher instance", firstLauncher, secondLauncher)
+    }
+
+    fun testRestartProxyNoOpWhenProxyNotRunning() {
+        service = McpServerService(testScope)
+        service!!.initialize()
+
+        assertNull("no launcher before enableProxy", service!!.getProxyLauncherForTest())
+        service!!.restartProxy()
+        assertNull("restartProxy with no proxy running should not create a launcher", service!!.getProxyLauncherForTest())
+    }
+
     private fun findFreePort(): Int = ServerSocket(0).use { it.localPort }
 }

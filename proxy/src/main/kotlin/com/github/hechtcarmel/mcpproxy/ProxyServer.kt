@@ -83,7 +83,7 @@ private val jsonParser = Json { ignoreUnknownKeys = true }
 internal fun extractJsonRpcId(requestBody: String): String {
     return try {
         val root = jsonParser.parseToJsonElement(requestBody).jsonObject
-        root["id"]?.jsonPrimitive?.content ?: "null"
+        root["id"]?.toString() ?: "null"
     } catch (_: Exception) {
         "null"
     }

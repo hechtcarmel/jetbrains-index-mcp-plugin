@@ -424,6 +424,17 @@ class McpServerService(
         LOG.info("Proxy process started")
     }
 
+    fun restartProxy() {
+        val oldLauncher = proxyLauncher as? ProxyLauncher ?: return
+        LOG.info("Restarting proxy to pick up new configuration")
+        oldLauncher.stop()
+        val newLauncher = ProxyLauncher()
+        proxyLauncher = newLauncher
+        newLauncher.start()
+    }
+
+    internal fun getProxyLauncherForTest(): Any? = proxyLauncher
+
     fun disableProxy() {
         val launcher = proxyLauncher as? ProxyLauncher
         if (launcher != null) {
