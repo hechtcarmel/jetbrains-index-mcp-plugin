@@ -34,7 +34,6 @@ class SyncFilesTool : AbstractMcpTool() {
     override val requiresPsiSync: Boolean = false
 
     override val name = ToolNames.SYNC_FILES
-    override val retryable = true
 
 
     override val description = """

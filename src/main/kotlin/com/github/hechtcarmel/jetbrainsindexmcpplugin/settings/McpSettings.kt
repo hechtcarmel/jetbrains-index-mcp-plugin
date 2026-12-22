@@ -108,6 +108,7 @@ class McpSettings : PersistentStateComponent<McpSettings.State> {
         var settingsSchemaVersion: Int = 0,
         // Resilience proxy
         var proxyEnabled: Boolean = false,
+        var proxyRestartEnabled: Boolean = false,
     )
 
     private var state = State()
@@ -196,6 +197,9 @@ class McpSettings : PersistentStateComponent<McpSettings.State> {
         set(value) { state.minimumOpenProjects = value }
     val proxyEnabled: Boolean
         get() = state.proxyEnabled
+
+    val proxyRestartEnabled: Boolean
+        get() = state.proxyRestartEnabled
 
 
     fun isToolEnabled(toolName: String): Boolean = toolName !in state.disabledTools

@@ -64,8 +64,9 @@ class McpSettingsConfigurable internal constructor(
     private var minimumOpenProjectsSpinner: JSpinner? = null
     private var managedProjectsContent: JPanel? = null
 
-    // Proxy UI field
+    // Proxy UI fields
     private var proxyEnabledCheckBox: JBCheckBox? = null
+    private var proxyRestartCheckBox: JBCheckBox? = null
 
 
     private var lastHostValidation: ValidationInfo? = null
@@ -146,6 +147,16 @@ class McpSettingsConfigurable internal constructor(
         proxyEnabledCheckBox = JBCheckBox("Enable MCP Resilience Proxy").apply {
             toolTipText = "Runs a background process that buffers MCP requests during IDE outages (GC pauses, EDT freezes). The process exits when the IDE closes."
         }
+        proxyRestartCheckBox = JBCheckBox("Allow proxy to kill and restart frozen IDE").apply {
+            toolTipText = "When enabled, the proxy kills the IDE process after 120s of EDT freeze and relaunches it. WARNING: in-flight write operations may be lost. Off by default."
+            isEnabled = proxyEnabledCheckBox!!.isSelected
+        }
+        proxyEnabledCheckBox!!.addChangeListener {
+            proxyRestartCheckBox!!.isEnabled = proxyEnabledCheckBox!!.isSelected
+            if (!proxyEnabledCheckBox!!.isSelected) {
+                proxyRestartCheckBox!!.isSelected = false
+            }
+        }
 
         val lifecyclePanel = createLifecyclePanel()
 
@@ -160,6 +171,7 @@ class McpSettingsConfigurable internal constructor(
             .addSeparator(10)
             .addComponent(JBLabel("Resilience Proxy"), 5)
             .addComponent(proxyEnabledCheckBox!!, 1)
+            .addComponent(proxyRestartCheckBox!!, 1)
             .addSeparator(10)
             .addComponent(JBLabel(McpBundle.message("lifecycle.section.title")), 5)
             .addComponent(lifecyclePanel, 1)
@@ -337,7 +349,8 @@ class McpSettingsConfigurable internal constructor(
             lifecycleLogBufferSizeSpinner?.value != settings.lifecycleLogBufferSize ||
             lifecycleLogToFileCheckBox?.isSelected != settings.lifecycleLogToFile ||
             minimumOpenProjectsSpinner?.value != settings.minimumOpenProjects ||
-            proxyEnabledCheckBox?.isSelected != settings.proxyEnabled) {
+            proxyEnabledCheckBox?.isSelected != settings.proxyEnabled ||
+            proxyRestartCheckBox?.isSelected != settings.proxyRestartEnabled) {
             return true
         }
 
@@ -452,6 +465,7 @@ class McpSettingsConfigurable internal constructor(
         }
 
         settings.state.proxyEnabled = proxyNowEnabled
+        settings.state.proxyRestartEnabled = proxyRestartCheckBox?.isSelected ?: false
 
         if (proxyNowEnabled != proxyWasEnabled) {
             ApplicationManager.getApplication().executeOnPooledThread {
@@ -521,6 +535,8 @@ class McpSettingsConfigurable internal constructor(
         lifecycleLogToFileCheckBox?.isSelected = settings.lifecycleLogToFile
         minimumOpenProjectsSpinner?.value = settings.minimumOpenProjects
         proxyEnabledCheckBox?.isSelected = settings.proxyEnabled
+        proxyRestartCheckBox?.isSelected = settings.proxyRestartEnabled
+        proxyRestartCheckBox?.isEnabled = settings.proxyEnabled
     }
 
     private fun updateHostWarning(host: String) {

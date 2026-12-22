@@ -13,7 +13,7 @@ class RetryablePropertyContractUnitTest : TestCase() {
         "ide_find_implementations", "ide_find_super_methods",
         "ide_file_structure", "ide_read_file", "ide_get_active_file",
         "ide_list_tests", "ide_project_status", "ide_get_project_modes",
-        "ide_lifecycle_log", "ide_sync_files"
+        "ide_lifecycle_log"
     )
 
     fun testRetryableToolsMatchExpected() {

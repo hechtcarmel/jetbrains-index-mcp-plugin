@@ -35,20 +35,22 @@ class ProxyLauncher {
             javaCmd, "-jar", proxyJar.toString(),
             "--listen", proxyPort.toString(),
             "--target", idePort.toString(),
-            "--parent-pid", ProcessHandle.current().pid().toString(),
         )
 
-        val launchCmd = ProcessHandle.current().info().command().orElse(null)
-        val launchArgs = ProcessHandle.current().info().arguments().orElse(null)
-        if (launchCmd != null) {
-            val fullCmd = if (launchArgs != null) {
-                "$launchCmd ${launchArgs.joinToString(" ")}"
+        if (settings.proxyRestartEnabled) {
+            cmd += listOf("--parent-pid", ProcessHandle.current().pid().toString())
+            val launchCmd = ProcessHandle.current().info().command().orElse(null)
+            val launchArgs = ProcessHandle.current().info().arguments().orElse(null)
+            if (launchCmd != null) {
+                val fullCmd = if (launchArgs != null) {
+                    "$launchCmd ${launchArgs.joinToString(" ")}"
+                } else {
+                    launchCmd
+                }
+                cmd += listOf("--ide-restart-cmd", fullCmd)
             } else {
-                launchCmd
+                LOG.info("IDE restart enabled but launch command unavailable — kill-only mode")
             }
-            cmd += listOf("--ide-restart-cmd", fullCmd)
-        } else {
-            LOG.info("Could not capture IDE launch command — proxy will run in buffering-only mode")
         }
 
         LOG.info("Starting proxy: ${cmd.joinToString(" ")}")
