@@ -28,13 +28,20 @@ class HealthMonitor(
     private val json = Json { ignoreUnknownKeys = true }
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    @Volatile
+    private var lastFrozenTriggerMs: Long = 0
+
     fun start() {
         scope.launch {
             while (isActive) {
                 delay(config.healthPollIntervalMs)
                 val agoMs = pollHeartbeat()
                 if (agoMs != null && agoMs > config.killThresholdMs) {
-                    onFrozen()
+                    val now = System.currentTimeMillis()
+                    if (now - lastFrozenTriggerMs > config.killThresholdMs) {
+                        lastFrozenTriggerMs = now
+                        onFrozen()
+                    }
                 }
             }
         }

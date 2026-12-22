@@ -42,4 +42,24 @@ class CircuitBreakerTest : TestCase() {
         Thread.sleep(200)
         restarter.shutdown()
     }
+
+    fun testCircuitOpensAfterThreeRestarts() {
+        val stateFile = File("/tmp/mcp-proxy-19996.state")
+        try {
+            stateFile.writeText("""{"killCount":3}""")
+            val restarter = IdeRestarter(ProxyConfig(
+                listenPort = 19996,
+                targetPort = 20000,
+                ideRestartCmd = "echo test",
+            ))
+            assertFalse("Circuit should be closed initially", restarter.circuitOpen)
+            restarter.triggerRestart()
+            Thread.sleep(500)
+            assertTrue("Circuit should open after exceeding 3 restarts", restarter.circuitOpen)
+            assertEquals(4, restarter.restartCount)
+            restarter.shutdown()
+        } finally {
+            stateFile.delete()
+        }
+    }
 }

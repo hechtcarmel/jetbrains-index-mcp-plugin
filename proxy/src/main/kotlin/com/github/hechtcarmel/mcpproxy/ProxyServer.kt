@@ -2,15 +2,15 @@ package com.github.hechtcarmel.mcpproxy
 
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
-import io.ktor.serialization.kotlinx.json.json
-import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
-import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.Closeable
 
 class ProxyServer(private val config: ProxyConfig) : Closeable {
@@ -21,13 +21,12 @@ class ProxyServer(private val config: ProxyConfig) : Closeable {
     private val responseInspector = ResponseInspector(metadataClient)
 
     private val server = embeddedServer(CIO, port = config.listenPort, host = config.listenHost) {
-        install(ContentNegotiation) { json() }
-
         routing {
             post("/index-mcp/streamable-http") {
                 val body = call.receiveText()
                 val headers = call.request.headers.entries()
                     .associate { (k, v) -> k to v.first() }
+                val requestId = extractJsonRpcId(body)
                 val retryable = writeGuard.isRetryable(body)
                 val deadline = System.currentTimeMillis() + config.retryBudgetMs
 
@@ -44,7 +43,7 @@ class ProxyServer(private val config: ProxyConfig) : Closeable {
                             return@post
                         }
                         result is ForwardResult.ConnectionFailed && !retryable -> {
-                            call.respondText(errorResponse("IDE unavailable — write tool not retried."), ContentType.Application.Json, HttpStatusCode.OK)
+                            call.respondText(errorResponse(requestId, "IDE unavailable — write tool not retried."), ContentType.Application.Json, HttpStatusCode.OK)
                             return@post
                         }
                         else -> {
@@ -54,7 +53,7 @@ class ProxyServer(private val config: ProxyConfig) : Closeable {
                 }
 
                 call.respondText(
-                    errorResponse("IDE temporarily unavailable — recovering. Retry shortly."),
+                    errorResponse(requestId, "IDE temporarily unavailable — recovering. Retry shortly."),
                     ContentType.Application.Json,
                     HttpStatusCode.OK
                 )
@@ -79,5 +78,16 @@ class ProxyServer(private val config: ProxyConfig) : Closeable {
     }
 }
 
-internal fun errorResponse(message: String): String =
-    """{"jsonrpc":"2.0","id":null,"result":{"content":[{"type":"text","text":"$message"}],"isError":true}}"""
+private val jsonParser = Json { ignoreUnknownKeys = true }
+
+internal fun extractJsonRpcId(requestBody: String): String {
+    return try {
+        val root = jsonParser.parseToJsonElement(requestBody).jsonObject
+        root["id"]?.jsonPrimitive?.content ?: "null"
+    } catch (_: Exception) {
+        "null"
+    }
+}
+
+internal fun errorResponse(id: String, message: String): String =
+    """{"jsonrpc":"2.0","id":$id,"result":{"content":[{"type":"text","text":"$message"}],"isError":true}}"""

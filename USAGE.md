@@ -4061,7 +4061,7 @@ The MCP Resilience Proxy is an opt-in child process that absorbs transient IDE o
 - The proxy classifies tools using `/index-mcp/tool-metadata` from the IDE
 
 **Behavior:**
-- **Read-only tools** (find references, search, diagnostics): retried within a 25-second budget on connection failure or EDT-unresponsive errors
+- **Read-only tools** (find references, search, diagnostics): retried within a 40-second budget on connection failure or EDT-unresponsive errors
 - **Write tools** (rename, move, edit): fail immediately — never retried
 - **Unknown tools**: treated as write (fail-safe default)
 - **EDT freeze > 120s**: proxy kills the IDE process and relaunches it (circuit breaker stops after 3 consecutive restarts)

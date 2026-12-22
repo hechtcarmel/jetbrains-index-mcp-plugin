@@ -12,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class KillRelaunchTest : TestCase() {
 
@@ -76,6 +77,40 @@ class KillRelaunchTest : TestCase() {
         try {
             delay(1500)
             assertFalse("onFrozen should not fire for healthy state", frozenTriggered.get())
+        } finally {
+            monitor.close()
+            backend.stop(500, 1000)
+        }
+    }
+
+    fun testHealthMonitorDebouncesRepeatedFreezeDetections() = runBlocking {
+        val triggerCount = AtomicInteger(0)
+        val backend = embeddedServer(CIO, port = 0, host = "127.0.0.1") {
+            routing {
+                get("/index-mcp/health") {
+                    call.respondText(
+                        """{"edtLastHeartbeatAgoMs":200000,"edtResponsive":false}""",
+                        ContentType.Application.Json
+                    )
+                }
+            }
+        }.start(wait = false)
+        val port = backend.engine.resolvedConnectors().first().port
+
+        val monitor = HealthMonitor(
+            ProxyConfig(
+                listenPort = 0,
+                targetPort = port,
+                killThresholdMs = 100_000,
+                healthPollIntervalMs = 200,
+            ),
+            onFrozen = { triggerCount.incrementAndGet() }
+        )
+        monitor.start()
+
+        try {
+            delay(2000)
+            assertEquals("onFrozen should fire exactly once due to debounce", 1, triggerCount.get())
         } finally {
             monitor.close()
             backend.stop(500, 1000)

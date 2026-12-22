@@ -471,7 +471,7 @@ The MCP Resilience Proxy is an opt-in child process that sits between MCP client
 
 **How it works:**
 - When enabled, the IDE server shifts to an internal port (`port + 100`) and the proxy takes the well-known port
-- Read-only tools (find references, search, diagnostics) are retried automatically within a 25-second budget
+- Read-only tools (find references, search, diagnostics) are retried automatically within a 40-second budget
 - Write tools (rename, move, edit) fail immediately — they are never retried
 - If the EDT stays frozen past the kill threshold (120s), the proxy kills the IDE and relaunches it
 - A circuit breaker stops after 3 consecutive restarts to prevent restart loops

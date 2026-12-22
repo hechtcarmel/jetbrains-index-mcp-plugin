@@ -21,6 +21,10 @@ class IdeRestarter(
     internal var restartCount: Int = loadRestartCount()
         private set
 
+    @Volatile
+    var circuitOpen: Boolean = false
+        private set
+
     fun triggerRestart() {
         executor.submit {
             if (config.ideRestartCmd == null) {
@@ -32,9 +36,9 @@ class IdeRestarter(
             saveRestartCount(restartCount)
 
             if (restartCount > 3) {
-                System.err.println("IDE restart loop detected — proxy giving up after 3 attempts")
-                stateFile.delete()
-                exitProcess(1)
+                System.err.println("IDE restart loop detected — proxy degrading to pass-through (manual IDE restart required)")
+                circuitOpen = true
+                return@submit
             }
 
             val pid = config.parentPid ?: return@submit
