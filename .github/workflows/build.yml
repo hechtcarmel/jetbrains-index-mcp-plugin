@@ -43,7 +43,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
       - name: Test filesystem aliases including actual Windows short names
-        run: ./gradlew test --tests '*ProjectPathMatcher*UnitTest' --no-configuration-cache
+        run: ./gradlew :test --tests '*ProjectPathMatcher*UnitTest' --no-configuration-cache
       - name: Report native Windows test execution
         if: always()
         shell: pwsh
