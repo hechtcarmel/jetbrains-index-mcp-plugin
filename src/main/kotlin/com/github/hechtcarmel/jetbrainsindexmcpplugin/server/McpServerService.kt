@@ -119,7 +119,14 @@ class McpServerService(
             val port = ProxySettings.effectiveIdePort()
             val host = settings.serverHost
             startServer(host, port)
-            LOG.info("MCP Server Service initialized with Ktor CIO server")
+            if (ProxySettings.isEnabled()) {
+                val launcher = ProxyLauncher()
+                proxyLauncher = launcher
+                launcher.start()
+                LOG.info("MCP Server Service initialized with Ktor CIO server + proxy")
+            } else {
+                LOG.info("MCP Server Service initialized with Ktor CIO server")
+            }
         } else {
             LOG.info("Initialized MCP tool metadata without starting server in unit test mode")
         }

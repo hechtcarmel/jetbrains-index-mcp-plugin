@@ -1,6 +1,7 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.proxy
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.settings.McpSettings
+import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.diagnostic.logger
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -72,9 +73,21 @@ class ProxyLauncher {
     fun isAlive(): Boolean = process?.isAlive == true
 
     private fun findProxyJar(): File? {
-        val classUrl = this::class.java.protectionDomain?.codeSource?.location ?: return null
-        val pluginJar = File(classUrl.toURI())
-        val pluginDir = pluginJar.parentFile?.parentFile ?: return null
+        val pluginsDir = File(PathManager.getPluginsPath())
+        val pluginDir = pluginsDir.listFiles()
+            ?.find { it.isDirectory && it.name.contains("index-mcp") }
+        if (pluginDir == null) {
+            val classUrl = this::class.java.protectionDomain?.codeSource?.location
+            if (classUrl != null) {
+                val jarFile = File(classUrl.toURI())
+                val fallbackDir = jarFile.parentFile?.parentFile?.resolve("proxy")
+                val fallbackJar = fallbackDir?.listFiles()
+                    ?.find { it.name.startsWith("proxy-") && it.name.endsWith("-all.jar") }
+                if (fallbackJar != null) return fallbackJar
+            }
+            LOG.warn("Plugin directory not found in ${pluginsDir.absolutePath}")
+            return null
+        }
         val proxyDir = pluginDir.resolve("proxy")
         return proxyDir.listFiles()
             ?.find { it.name.startsWith("proxy-") && it.name.endsWith("-all.jar") }
