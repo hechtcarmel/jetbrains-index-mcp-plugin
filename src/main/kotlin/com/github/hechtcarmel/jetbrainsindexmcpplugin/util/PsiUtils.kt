@@ -340,10 +340,11 @@ object PsiUtils {
 
     fun findNamedElement(element: PsiElement?): PsiNamedElement? {
         var current: PsiElement? = element
-        while (current != null) {
-            // Exclude PsiFile - it's too high-level to be a useful "named element" target
-            // and would cause accidental file deletion when targeting whitespace/comments
-            if (current is PsiNamedElement && current !is PsiFile && current.name != null) {
+        // Stop at the file: it is too high-level to be a useful "named element" target (and would
+        // cause accidental file deletion when targeting whitespace/comments), and its parents are
+        // directories, which are named elements too.
+        while (current != null && current !is PsiFile) {
+            if (current is PsiNamedElement && current.name != null) {
                 return current
             }
             current = current.parent
