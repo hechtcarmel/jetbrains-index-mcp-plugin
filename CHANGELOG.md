@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [5.20.14] - 2026-12-23
+
 ### Fixed
 
 - **Position lookups no longer resolve to the file's folder** ([#477](https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/issues/477)) — a position with no reference and no enclosing declaration (for example a file the IDE parses as plain text, or a blank line between `package` and a class) resolved to the parent directory, so `ide_find_references`, `ide_find_definition` and `ide_symbol_info` answered about that folder. They now return an error.
@@ -1450,7 +1452,8 @@
 - **Runtime**: JVM 21
 - **Transport**: HTTP+SSE with JSON-RPC 2.0
 
-[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.13...HEAD
+[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.14...HEAD
+[5.20.14]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.13...5.20.14
 [5.20.13]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.11...5.20.13
 [5.20.11]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.10...5.20.11
 [5.20.10]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.9...5.20.10
