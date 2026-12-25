@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [5.21.0] - 2026-12-25
+
 ### Added
 
 - **MCP Resilience Proxy** — opt-in child-process proxy that buffers MCP requests during IDE outages (GC pauses, EDT freezes). Enable in Settings → Tools → Index MCP Server. Supports Streamable HTTP transport. The process exits when the IDE closes — no crontab, no scheduled tasks.
@@ -1459,7 +1461,8 @@
 - **Runtime**: JVM 21
 - **Transport**: HTTP+SSE with JSON-RPC 2.0
 
-[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.14...HEAD
+[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.21.0...HEAD
+[5.21.0]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.14...5.21.0
 [5.20.14]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.13...5.20.14
 [5.20.13]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.11...5.20.13
 [5.20.11]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.10...5.20.11
