@@ -465,6 +465,26 @@ Use `ide_project_status` to see the current state of all projects at a glance, a
 
 Timing thresholds are configurable in Settings → Tools → Index MCP Server → Project Lifecycle Management.
 
+## Resilience Proxy (Opt-In)
+
+The MCP Resilience Proxy is an opt-in child process that sits between MCP clients and the IDE server, absorbing transient outages (GC pauses, EDT freezes) so clients never see disconnects.
+
+**How it works:**
+- When enabled, the IDE server shifts to an internal port (`port + 100`) and the proxy takes the well-known port
+- Read-only tools (find references, search, diagnostics) are retried automatically within a 40-second budget
+- Write tools (rename, move, edit) fail immediately — they are never retried
+- If the EDT stays frozen past the kill threshold (120s), the proxy kills the IDE and relaunches it
+- A circuit breaker stops after 3 consecutive restarts to prevent restart loops
+- The proxy exits automatically when the IDE closes (parent PID monitoring)
+
+**Enable:** Settings → Tools → Index MCP Server → Enable MCP Resilience Proxy
+
+**Ports:** With proxy enabled on default port 29170, the proxy listens on 29170 and the IDE server moves to 29270. MCP client configuration does not change.
+
+**Limitations:**
+- Streamable HTTP only — legacy SSE clients must connect to the internal port directly
+- The proxy runs in "buffering-only" mode (no restart capability) when the IDE launch command cannot be captured
+
 ## Tool Window
 
 The plugin adds an "Index MCP Server" tool window (bottom panel) that shows:

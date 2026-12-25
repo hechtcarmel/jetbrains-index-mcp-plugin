@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- **MCP Resilience Proxy** — opt-in child-process proxy that buffers MCP requests during IDE outages (GC pauses, EDT freezes). Enable in Settings → Tools → Index MCP Server. Supports Streamable HTTP transport. The process exits when the IDE closes — no crontab, no scheduled tasks.
+- **`/index-mcp/health` endpoint** — returns EDT heartbeat data (`edtLastHeartbeatAgoMs`, `edtResponsive`) directly from `EdtHeartbeatService`, bypassing `McpToolDispatcher`
+- **`/index-mcp/tool-metadata` endpoint** — serves tool retryable classification manifest and EDT error prefix for the resilience proxy
+- **`retryable` property on `McpTool` interface** — read-only tools return `true` (safe to retry), write tools return `false` (default)
+
 ## [5.20.14] - 2026-12-23
 
 ### Fixed

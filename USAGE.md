@@ -4049,6 +4049,34 @@ Lifecycle log file enabled. Events are being written to: /Users/you/Library/Logs
 
 ---
 
+## Resilience Proxy
+
+The MCP Resilience Proxy is an opt-in child process that absorbs transient IDE outages (GC pauses, EDT freezes) so MCP clients never see disconnects.
+
+**Enable:** Settings → Tools → Index MCP Server → Enable MCP Resilience Proxy
+
+**Architecture:**
+- The proxy takes the well-known port (e.g. 29170) and the IDE server shifts to an internal port (+100, e.g. 29270)
+- MCP client configuration does not change — clients connect to the same URL as before
+- The proxy classifies tools using `/index-mcp/tool-metadata` from the IDE
+
+**Behavior:**
+- **Read-only tools** (find references, search, diagnostics): retried within a 40-second budget on connection failure or EDT-unresponsive errors
+- **Write tools** (rename, move, edit): fail immediately — never retried
+- **Unknown tools**: treated as write (fail-safe default)
+- **EDT freeze > 120s**: proxy kills the IDE process and relaunches it (circuit breaker stops after 3 consecutive restarts)
+- **IDE closes**: proxy exits (parent PID monitoring)
+
+**Non-MCP endpoints** (bypass the proxy):
+- `GET /index-mcp/health` → `{"edtLastHeartbeatAgoMs": 500, "edtResponsive": true}`
+- `GET /index-mcp/tool-metadata` → tool classification manifest with `retryable` flags and EDT error prefix
+
+**Limitations:**
+- Streamable HTTP only — legacy SSE clients must connect to the internal port
+- Runs in "buffering-only" mode (no restart capability) when the IDE launch command cannot be captured
+
+---
+
 ### ide_create_module
 
 Add a directory as an IntelliJ module with a content root, enabling code intelligence for non-Maven projects (TypeScript, plain directories, etc.). For Maven projects, use `ide_import_modules` instead.

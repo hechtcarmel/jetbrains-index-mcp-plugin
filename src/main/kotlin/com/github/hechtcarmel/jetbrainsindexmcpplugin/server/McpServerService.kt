@@ -2,6 +2,9 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.server
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpBundle
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpConstants
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ErrorMessages
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.proxy.ProxyLauncher
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.proxy.ProxySettings
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.ServerStatusListener
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.mcp.McpServerFactory
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.mcp.McpToolDispatcher
@@ -68,6 +71,7 @@ class McpServerService(
     @Volatile private var isShuttingDown = false
     @Volatile private var restartAttempts = 0
     private val watchdogAlarm = Alarm(Alarm.ThreadToUse.POOLED_THREAD, this)
+    @Volatile private var proxyLauncher: Any? = null
 
     companion object {
         private val LOG = logger<McpServerService>()
@@ -112,10 +116,17 @@ class McpServerService(
         if (startServer) {
             EdtHeartbeatService.getInstance()
             val settings = McpSettings.getInstance()
-            val port = settings.serverPort
+            val port = ProxySettings.effectiveIdePort()
             val host = settings.serverHost
             startServer(host, port)
-            LOG.info("MCP Server Service initialized with Ktor CIO server")
+            if (ProxySettings.isEnabled()) {
+                val launcher = ProxyLauncher()
+                proxyLauncher = launcher
+                launcher.start()
+                LOG.info("MCP Server Service initialized with Ktor CIO server + proxy")
+            } else {
+                LOG.info("MCP Server Service initialized with Ktor CIO server")
+            }
         } else {
             LOG.info("Initialized MCP tool metadata without starting server in unit test mode")
         }
@@ -154,7 +165,16 @@ class McpServerService(
             serverFactory = serverFactory,
             legacySseTransports = legacySseTransports,
             coroutineScope = coroutineScope,
-            onUnexpectedStop = { scheduleRestart() }
+            onUnexpectedStop = { scheduleRestart() },
+            healthProvider = {
+                val heartbeat = EdtHeartbeatService.getInstance()
+                val agoMs = heartbeat.msSinceLastHeartbeat()
+                agoMs to (agoMs < EdtHeartbeatService.UNRESPONSIVE_THRESHOLD_MS)
+            },
+            toolMetadataProvider = {
+                val tools = toolRegistry.getAllTools().map { it.name to it.retryable }
+                tools to ErrorMessages.EDT_UNRESPONSIVE_PREFIX
+            }
         )
 
         val startResult = try {
@@ -361,7 +381,7 @@ class McpServerService(
         watchdogAlarm.addRequest({
             if (!isShuttingDown) {
                 val settings = McpSettings.getInstance()
-                val result = startServer(settings.serverHost, settings.serverPort)
+                val result = startServer(settings.serverHost, ProxySettings.effectiveIdePort())
                 if (result is KtorMcpServer.StartResult.Success) {
                     restartAttempts = 0
                     LOG.info("watchdog: MCP Server restarted successfully")
@@ -378,6 +398,15 @@ class McpServerService(
         if (isShuttingDown) return
         watchdogAlarm.addRequest({
             if (!isShuttingDown && isInitialized) {
+                val launcher = proxyLauncher as? ProxyLauncher
+                val proxyDead = launcher != null &&
+                    ProxySettings.isEnabled() && !launcher.isAlive() && !launcher.intentionallyStopped
+
+                if (proxyDead) {
+                    LOG.warn("watchdog: Proxy process died — relaunching")
+                    launcher?.start()
+                }
+
                 if (!isServerRunning()) {
                     LOG.warn("watchdog: MCP Server not running — triggering restart")
                     scheduleRestart()
@@ -388,10 +417,53 @@ class McpServerService(
         }, WATCHDOG_INTERVAL_MS.toLong())
     }
 
+    fun enableProxy() {
+        val settings = McpSettings.getInstance()
+        val host = settings.serverHost
+        val idePort = settings.serverPort + 100
+
+        LOG.info("Enabling proxy: restarting server on internal port $idePort")
+        startServer(host, idePort)
+
+        val launcher = ProxyLauncher()
+        proxyLauncher = launcher
+        launcher.start()
+        LOG.info("Proxy process started")
+    }
+
+    fun restartProxy() {
+        val oldLauncher = proxyLauncher as? ProxyLauncher ?: return
+        LOG.info("Restarting proxy to pick up new configuration")
+        oldLauncher.stop()
+        val newLauncher = ProxyLauncher()
+        proxyLauncher = newLauncher
+        newLauncher.start()
+    }
+
+    internal fun getProxyLauncherForTest(): Any? = proxyLauncher
+
+    fun disableProxy() {
+        val launcher = proxyLauncher as? ProxyLauncher
+        if (launcher != null) {
+            LOG.info("Disabling proxy: stopping proxy process")
+            launcher.stop()
+            proxyLauncher = null
+        }
+
+        val settings = McpSettings.getInstance()
+        val host = settings.serverHost
+        val port = settings.serverPort
+
+        LOG.info("Restarting server on well-known port $port")
+        startServer(host, port)
+    }
+
     override fun dispose() {
         LOG.info("Disposing MCP Server Service")
         isShuttingDown = true
         watchdogAlarm.cancelAllRequests()
+        (proxyLauncher as? ProxyLauncher)?.stop()
+        proxyLauncher = null
         stopServer()
     }
 }

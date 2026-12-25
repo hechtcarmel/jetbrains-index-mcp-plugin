@@ -1,12 +1,13 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project
 
-import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.EdtHeartbeatService
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.IndexStatusResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
-import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import kotlinx.serialization.json.JsonObject
 
 class GetIndexStatusTool : AbstractMcpTool() {
@@ -15,6 +16,8 @@ class GetIndexStatusTool : AbstractMcpTool() {
     override val requiresPsiSync: Boolean = false
 
     override val name = "ide_index_status"
+    override val retryable = true
+
 
     override val description = """
         Check if the IDE is ready for code intelligence operations. Use when other tools fail with indexing errors, or to verify IDE readiness before batch operations.
@@ -33,11 +36,15 @@ class GetIndexStatusTool : AbstractMcpTool() {
     override suspend fun doExecute(project: Project, arguments: JsonObject): CallToolResult {
         val dumbService = DumbService.getInstance(project)
         val isDumb = dumbService.isDumb
+        val heartbeat = EdtHeartbeatService.getInstance()
+        val agoMs = heartbeat.msSinceLastHeartbeat()
 
         return createJsonResult(IndexStatusResult(
             isDumbMode = isDumb,
             isIndexing = isDumb,
-            indexingProgress = null
+            indexingProgress = null,
+            edtResponsive = agoMs < EdtHeartbeatService.UNRESPONSIVE_THRESHOLD_MS,
+            edtLastHeartbeatAgoMs = agoMs
         ))
     }
 }

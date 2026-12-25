@@ -35,6 +35,7 @@ class SyncFilesTool : AbstractMcpTool() {
 
     override val name = ToolNames.SYNC_FILES
 
+
     override val description = """
         Force the IDE to synchronize its virtual file system and PSI cache with external file changes. Use when files were created, modified, or deleted outside the IDE (e.g., by coding agents) and other IDE tools report stale results or miss references in recently changed files.
         call it on-demand only when needed.

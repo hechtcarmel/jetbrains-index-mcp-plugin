@@ -3,21 +3,12 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.intelligence
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.exceptions.AmbiguousFileException
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.BuildDiagnosticsCacheService
-import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.BuildMessage
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.DiagnosticsResult
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.FileDiagnosticsAnalysis
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.IntentionInfo
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.ProblemInfo
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.TestResultInfo
-import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.TestSummary
+import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.*
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
-import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.TestResultsCollector
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.intention.IntentionManager
-import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -28,20 +19,12 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiManager
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
+import kotlinx.serialization.json.*
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 
@@ -72,6 +55,8 @@ class GetDiagnosticsTool : AbstractMcpTool() {
     }
 
     override val name = "ide_diagnostics"
+    override val retryable = true
+
 
     override val description = """
         Get code diagnostics from multiple sources: file analysis (errors, warnings, intentions), build output (compiler errors/warnings from last build), and test results (from open test run tabs).

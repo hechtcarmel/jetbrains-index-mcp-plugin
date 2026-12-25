@@ -2,24 +2,19 @@ package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.project
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ParamNames
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ToolNames
-import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.ListTestsResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.TestEntry
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
-import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.util.PsiUtils
 import com.intellij.openapi.editor.Document
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
-import com.intellij.psi.PsiDocumentManager
-import com.intellij.psi.PsiElement
-import com.intellij.psi.PsiFile
-import com.intellij.psi.PsiManager
-import com.intellij.psi.PsiNamedElement
-import com.intellij.psi.PsiRecursiveElementWalkingVisitor
-import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.psi.*
 import com.intellij.testIntegration.TestFramework
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import kotlinx.serialization.json.JsonObject
 
 class ListTestsTool : AbstractMcpTool() {
@@ -29,6 +24,8 @@ class ListTestsTool : AbstractMcpTool() {
     }
 
     override val name = ToolNames.LIST_TESTS
+    override val retryable = true
+
 
     override val description = """
         List all test methods discovered by the IDE's test framework extension points (JUnit, TestNG, etc.).
@@ -37,7 +34,7 @@ class ListTestsTool : AbstractMcpTool() {
         The className is fully qualified when the language exposes it (e.g. Java, Kotlin, PHP), so it
         can be passed directly to ide_run_tests.
         Note: requires smart mode (IDE indexing must be complete).
-        
+
         Parameters:
         - project_path (optional): required when multiple projects are open.
         - file (optional): if given, lists only tests in that file; otherwise scans all test sources.

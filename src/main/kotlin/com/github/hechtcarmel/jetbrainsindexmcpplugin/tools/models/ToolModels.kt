@@ -362,7 +362,9 @@ data class RefactoringResult(
 data class IndexStatusResult(
     val isDumbMode: Boolean,
     val isIndexing: Boolean,
-    val indexingProgress: Double?
+    val indexingProgress: Double?,
+    val edtResponsive: Boolean? = null,
+    val edtLastHeartbeatAgoMs: Long? = null
 )
 
 // ide_sync_files output

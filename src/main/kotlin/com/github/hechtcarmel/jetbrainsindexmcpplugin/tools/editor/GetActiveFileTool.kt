@@ -1,15 +1,15 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.editor
 
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.constants.ToolNames
-import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.AbstractMcpTool
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.ActiveFileInfo
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.models.GetActiveFileResult
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.tools.schema.SchemaBuilder
-import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.TextEditor
 import com.intellij.openapi.project.Project
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import kotlinx.serialization.json.JsonObject
 
 class GetActiveFileTool : AbstractMcpTool() {
@@ -17,6 +17,8 @@ class GetActiveFileTool : AbstractMcpTool() {
     override val requiresPsiSync: Boolean = false
 
     override val name = ToolNames.GET_ACTIVE_FILE
+    override val retryable = true
+
 
     override val description = """
         Get the currently active file(s) open in the IDE editor. Returns information about all visible editors including split panes.
