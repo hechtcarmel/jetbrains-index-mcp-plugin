@@ -4,6 +4,7 @@ import com.github.hechtcarmel.jetbrainsindexmcpplugin.McpConstants
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.server.McpServerService
 import com.github.hechtcarmel.jetbrainsindexmcpplugin.settings.McpSettings
 import com.intellij.openapi.util.SystemInfo
+import kotlinx.serialization.json.JsonPrimitive
 
 
 /**
@@ -14,6 +15,7 @@ import com.intellij.openapi.util.SystemInfo
  * - Codex CLI
  * - Gemini CLI
  * - Cursor
+ * - Rovo CLI
  *
  * Also provides generic configurations:
  * - Streamable HTTP (for modern clients with native support)
@@ -54,7 +56,8 @@ object ClientConfigGenerator {
         CLAUDE_CODE("Claude Code", true),
         CODEX_CLI("Codex CLI", true),
         GEMINI_CLI("Gemini CLI"),
-        CURSOR("Cursor")
+        CURSOR("Cursor"),
+        ROVO_CLI("Rovo CLI")
     }
 
     enum class CommandPlatform {
@@ -96,6 +99,7 @@ object ClientConfigGenerator {
             )
             ClientType.GEMINI_CLI -> generateGeminiCliConfig(serverUrl, serverName)
             ClientType.CURSOR -> generateCursorConfig(serverUrl, serverName)
+            ClientType.ROVO_CLI -> generateRovoCliConfig(serverUrl, serverName)
         }
     }
 
@@ -270,6 +274,19 @@ object ClientConfigGenerator {
         """.trimIndent()
     }
 
+    internal fun generateRovoCliConfig(serverUrl: String, serverName: String): String {
+        return """
+{
+  "mcpServers": {
+    ${JsonPrimitive(serverName)}: {
+      "transport": "http",
+      "url": ${JsonPrimitive(serverUrl)}
+    }
+  }
+}
+        """.trimIndent()
+    }
+
     /**
      * Generates Streamable HTTP configuration for modern MCP clients.
      */
@@ -331,6 +348,11 @@ object ClientConfigGenerator {
                 • Config file: ~/.gemini/settings.json
 
                 Uses native Streamable HTTP transport via the httpUrl field.
+            """.trimIndent()
+
+            ClientType.ROVO_CLI -> """
+                Run rovo mcp to open ~/.rovo/mcp.json.
+                Merge the copied server entry into mcpServers.
             """.trimIndent()
 
             ClientType.CURSOR -> """

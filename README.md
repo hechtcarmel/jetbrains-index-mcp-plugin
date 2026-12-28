@@ -208,6 +208,14 @@ Add to `.cursor/mcp.json` in your project root or `~/.cursor/mcp.json` globally 
 }
 ```
 
+### Rovo CLI
+
+Select **Install on Coding Agents** → **Copy Configuration** → **Rovo CLI**.
+Run [`rovo mcp`](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta)
+to open `~/.rovo/mcp.json`. If you already have servers, merge the copied entry
+into `mcpServers` to keep them. The snippet includes the IDE's server name,
+Streamable HTTP URL, and `"transport": "http"`.
+
 ### Windsurf
 
 Add to `~/.codeium/windsurf/mcp_config.json` (adjust name and port for your IDE):

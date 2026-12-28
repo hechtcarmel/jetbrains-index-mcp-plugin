@@ -1,6 +1,9 @@
 package com.github.hechtcarmel.jetbrainsindexmcpplugin.util
 
 import junit.framework.TestCase
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 class ClientConfigGeneratorUnitTest : TestCase() {
 
@@ -20,7 +23,8 @@ class ClientConfigGeneratorUnitTest : TestCase() {
             "CLAUDE_CODE",
             "CODEX_CLI",
             "GEMINI_CLI",
-            "CURSOR"
+            "CURSOR",
+            "ROVO_CLI"
         )
 
         val actualTypes = ClientConfigGenerator.ClientType.entries.map { it.name }
@@ -31,7 +35,7 @@ class ClientConfigGeneratorUnitTest : TestCase() {
     }
 
     fun testClientTypeCount() {
-        assertEquals(4, ClientConfigGenerator.ClientType.entries.size)
+        assertEquals(5, ClientConfigGenerator.ClientType.entries.size)
     }
 
     fun testClientTypeDisplayNames() {
@@ -93,7 +97,7 @@ class ClientConfigGeneratorUnitTest : TestCase() {
     fun testGetCopyableClientsReturnsAllClientTypes() {
         val clients = ClientConfigGenerator.getCopyableClients()
 
-        assertEquals(4, clients.size)
+        assertEquals(5, clients.size)
         assertEquals(ClientConfigGenerator.ClientType.entries.toList(), clients)
     }
 
@@ -132,6 +136,26 @@ class ClientConfigGeneratorUnitTest : TestCase() {
         assertTrue("Should mention mcp.json", hint.contains("mcp.json"))
         assertTrue("Should mention project-local", hint.contains(".cursor"))
         assertTrue("Should mention global", hint.contains("~/.cursor"))
+    }
+
+    fun testRovoCliIsCopyOnly() {
+        val client = ClientConfigGenerator.ClientType.ROVO_CLI
+        assertEquals("Rovo CLI", client.displayName)
+        assertTrue(client in ClientConfigGenerator.getCopyableClients())
+        assertFalse(client in ClientConfigGenerator.getInstallableClients())
+        val hint = ClientConfigGenerator.getConfigLocationHint(client)
+        assertTrue(hint.contains("rovo mcp"))
+        assertTrue(hint.contains("~/.rovo/mcp.json"))
+    }
+
+    fun testRovoCliConfigUsesExplicitHttpTransport() {
+        val name = "my \"IDE\""
+        val url = "http://127.0.0.1:30001/index-mcp/streamable-http"
+        val config = ClientConfigGenerator.generateRovoCliConfig(url, name)
+        val servers = Json.parseToJsonElement(config).jsonObject.getValue("mcpServers").jsonObject
+        val entry = servers.getValue(name).jsonObject
+        assertEquals("http", entry.getValue("transport").jsonPrimitive.content)
+        assertEquals(url, entry.getValue("url").jsonPrimitive.content)
     }
 
     fun testAllHintsAreNonEmpty() {
