@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [5.22.0] - 2026-12-28
+
 ### Added
 
 - **Rovo CLI** in the Copy Configuration menu for Streamable HTTP connections.
@@ -1465,7 +1467,8 @@
 - **Runtime**: JVM 21
 - **Transport**: HTTP+SSE with JSON-RPC 2.0
 
-[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.21.0...HEAD
+[Unreleased]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.22.0...HEAD
+[5.22.0]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.21.0...5.22.0
 [5.21.0]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.14...5.21.0
 [5.20.14]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.13...5.20.14
 [5.20.13]: https://github.com/hechtcarmel/jetbrains-index-mcp-plugin/compare/5.20.11...5.20.13
