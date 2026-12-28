@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Rovo CLI** in the Copy Configuration menu for Streamable HTTP connections.
+
 ## [5.21.0] - 2026-12-25
 
 ### Added
