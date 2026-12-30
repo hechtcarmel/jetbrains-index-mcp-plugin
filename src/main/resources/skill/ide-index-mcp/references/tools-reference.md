@@ -454,7 +454,7 @@ Rename a symbol or file and update ALL references (semantic rename, not find-rep
 **Supports IDE undo** (Ctrl+Z).
 
 ### ide_move_file
-Move a file to a new directory. Applies language-aware reference, import, and package/namespace updates only when the IDE provides a semantic move backend for that file type.
+Move a file to a new directory, including across module boundaries in workspaces. Applies language-aware reference, import, and package/namespace updates. Use for cross-module refactoring — e.g. moving a class from `module-a/src/...` to `module-b/src/...` with full import and reference updates across the entire project.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

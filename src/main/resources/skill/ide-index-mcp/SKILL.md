@@ -148,7 +148,7 @@ responses report `symbolIdsTruncated` and `symbolIdsOmitted`.
 1. Preview a rename, safe delete, or signature change with `dryRun: true`; inspect blockers and affected files
 2. `ide_refactor_rename` - rename symbol + all references atomically
 3. `ide_change_signature` - change a Java/Kotlin JVM method signature and update callers (disabled by default)
-4. `ide_move_file` - move file and let the IDE apply semantic updates when that language/backend supports them
+4. `ide_move_file` - move file across directories or modules and let the IDE apply semantic updates (imports, package declarations, references). Works across module boundaries in workspaces — use for cross-module refactoring
 5. `ide_refactor_safe_delete` - preview/delete an exact symbol target or file with usage checking (Java/Kotlin only)
 6. `ide_replace_text_in_file`, `ide_reformat_code` - apply project code style (disabled by default)
 
@@ -169,7 +169,7 @@ responses report `symbolIdsTruncated` and `symbolIdsOmitted`.
 
 2. **Using sed/replace instead of `ide_refactor_rename`**: Text replacement breaks code. IDE rename updates all references, getters/setters, overrides, test classes, imports.
 
-3. **Using mv/git mv instead of `ide_move_file`**: File system moves bypass IDE move semantics. `ide_move_file` can preserve IDE-managed package/namespace/reference updates when the active language backend supports them.
+3. **Using mv/git mv instead of `ide_move_file`**: File system moves bypass IDE move semantics. `ide_move_file` preserves package/namespace/reference updates and works across module boundaries in workspaces — use it for all file relocations, including cross-module refactoring.
 
 4. **Forgetting to check index status**: If IDE is indexing (dumb mode), most tools error. Check `ide_index_status` first if a tool fails unexpectedly.
 

@@ -58,7 +58,7 @@ open class MoveFileTool : AbstractRefactoringTool() {
     override val name = "ide_move_file"
 
     override val description = """
-        Move a file to a new directory using the IDE's refactoring engine. Applies language-aware reference and namespace/package updates when the IDE provides a semantic move backend for that file type.
+        Move a file to a new directory using the IDE's refactoring engine. Applies language-aware reference and namespace/package updates when the IDE provides a semantic move backend for that file type. Works across module boundaries in workspaces — use it for cross-module refactoring (e.g. moving a class from module-a to module-b with full import and reference updates).
 
         Use when relocating files to maintain correct imports and references.
 
@@ -70,6 +70,7 @@ open class MoveFileTool : AbstractRefactoringTool() {
 
         Examples:
         - Move file: {"file": "src/main/java/com/old/MyClass.java", "destination": "src/main/java/com/new"}
+        - Cross-module move: {"file": "module-a/src/main/java/com/example/Foo.java", "destination": "module-b/src/main/java/com/example"}
         - Move config file: {"file": "config/old.yml", "destination": "config/archive"}
     """.trimIndent()
 
